@@ -47,3 +47,11 @@ on the pod at start (ADR-0005). The address of a pod in the same account is what
 
 243 tests pass (6 new). Real read-only run against a live RTX 4090 pod: text and `--json` showed its direct SSH
 host, port and user.
+
+## Correction (2026-11-21, https://github.com/reddol18/moni_pod/issues/3)
+
+The "used by both endpoints" premise above was wrong in practice. On a live A40 pod (2026-11-20) `GET /v2/pods` returned
+`ssh.direct: null` and `runtime.ports: null` for the whole run, while `GET /v2/pods/{id}` returned the direct address.
+`status` now re-reads, with `GET /v2/pods/{id}`, only pods that are RUNNING, expose `22/tcp` and lack `ssh.direct` in
+the list (`status.fill_ssh`); a failed read leaves the row without SSH. `/gpu-extend` was never affected (it always
+used the single-pod read). Test fixtures now use the real list shape.

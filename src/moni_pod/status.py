@@ -81,6 +81,23 @@ def ssh_target(pod: dict | None) -> tuple[str, int, str] | None:
     return None
 
 
+def fill_ssh(live_pods: list[dict], get_pod) -> list[dict]:
+    """Issue 3: `GET /v2/pods` (list) returns `ssh.direct: null` and `runtime.ports: null` even for a running pod
+    with 22/tcp mapped; only `GET /v2/pods/{id}` carries them. Re-read just those pods (running, 22/tcp exposed,
+    no direct SSH in the list). Read-only; a failed read leaves the pod as listed."""
+    out = []
+    for p in live_pods:
+        if (p.get("status") == "RUNNING" and "22/tcp" in (p.get("ports") or []) and ssh_target(p) is None):
+            try:
+                one = get_pod(p["id"]) or {}
+                if ssh_target(one):
+                    p = dict(p, ssh=one["ssh"])
+            except Exception:  # noqa: BLE001 - status must still render
+                pass
+        out.append(p)
+    return out
+
+
 def ssh_command(host: str, port: int, user: str) -> str:
     return f"ssh {user}@{host} -p {port}"
 

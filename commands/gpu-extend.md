@@ -2,6 +2,12 @@
 description: Push back the auto-stop time of a running moni_pod pod (in place, over SSH), with the extra cost confirmed first.
 argument-hint: "[pod name or id] [hours to add]"
 disable-model-invocation: true
+# Issue 5: the `!` pre-run below aborts the whole command unless a permission rule allows it.
+# - shell: powershell -> runs via the PowerShell tool where it is on (Windows), else Bash. With Git Bash installed
+#   the default is Bash, which many Windows setups deny outright (a deny rule beats allowed-tools).
+# - allowed-tools pre-approves only the read-only status call, for this turn only.
+shell: powershell
+allowed-tools: Bash(uv run --quiet --project * moni-pod status *) PowerShell(uv run --quiet --project * moni-pod status *)
 ---
 
 The user typed `/moni-pod:gpu-extend`. A one-time approval token was just issued by the moni_pod hook.

@@ -62,6 +62,8 @@ def mint(kind: str, session_id: str, args: str = "", now: datetime | None = None
     if not session_id:
         raise ValueError("session_id required")
     now = now or utcnow()
+    # args are informational; never let an undecodable character (lone surrogate) block the approval (issue 2)
+    args = (args or "").encode("utf-8", errors="replace").decode("utf-8")
     tok = Token(id=secrets.token_hex(4), kind=kind, session_id=session_id, created=to_iso(now),
                 expires=to_iso(now + timedelta(seconds=TOKEN_TTL_SEC)), args=args)
     _, lock = _paths()
@@ -110,7 +112,20 @@ def handle_user_prompt_expansion(event: dict, now: datetime | None = None) -> di
     kind = COMMAND_KIND.get(event.get("command_name", ""))
     if not kind:
         return None
-    tok = mint(kind, event.get("session_id", ""), event.get("command_args", ""), now)
+    try:
+        tok = mint(kind, event.get("session_id", ""), event.get("command_args", ""), now)
+    except Exception as e:  # noqa: BLE001 - issue 2: a crash here looked like "no approval" later
+        reason = f"{type(e).__name__}: {e}"[:300]
+        return {
+            "systemMessage": f"moni_pod approval hook failed ({reason}). No approval was issued; "
+                             f"type /moni-pod:gpu-{kind} again, and report this if it repeats.",
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptExpansion",
+                "additionalContext": (f"moni_pod: approval for /moni-pod:gpu-{kind} was NOT issued because the "
+                                      f"approval hook failed ({reason}). Spending steps will be refused. Tell the "
+                                      "user it was a hook failure (not a missing approval) and stop; do not retry "
+                                      "another way."),
+            }}
     return {"hookSpecificOutput": {
         "hookEventName": "UserPromptExpansion",
         "additionalContext": (f"moni_pod: the user typed /moni-pod:gpu-{kind}; one-time approval token "

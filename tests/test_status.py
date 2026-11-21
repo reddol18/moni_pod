@@ -169,6 +169,47 @@ def test_ssh_info_absent(pod):
     assert "ssh:" not in status.render_text(rep)
 
 
+# Issue 3: real REST v2 shapes (2026-11-20, A40 pod): the list omits what the single-pod read has.
+LISTED = {"ssh": {"direct": None, "proxy": {"host": "ssh.runpod.io", "port": 22, "username": "x-1"}},
+          "runtime": {"ports": None}, "ports": ["22/tcp"]}
+
+
+def test_fill_ssh_rereads_only_running_pods_with_22_and_no_direct():
+    pods = [dict(live_pod("a"), **LISTED),                                 # needs a re-read
+            dict(live_pod("b"), ssh=SSH_DIRECT, ports=["22/tcp"]),         # already has it
+            dict(live_pod("c"), **dict(LISTED, ports=["8888/http"])),      # no SSH port
+            dict(live_pod("d", st="EXITED"), **LISTED)]                    # stopped
+    asked = []
+    def get_pod(pid):
+        asked.append(pid)
+        return {"id": pid, "ssh": SSH_DIRECT}
+    out = status.fill_ssh(pods, get_pod)
+    assert asked == ["a"]
+    assert status.ssh_target(out[0]) == ("203.0.113.7", 40123, "root")
+    assert status.ssh_target(out[2]) is None and status.ssh_target(out[3]) is None
+
+
+def test_fill_ssh_read_failure_keeps_pod():
+    pod = dict(live_pod("a"), **LISTED)
+    def boom(pid):
+        raise OSError("timeout")
+    assert status.fill_ssh([pod], boom) == [pod]
+
+
+def test_cli_status_json_has_ssh_from_single_pod_read(monkeypatch, capsys):
+    class Fake:
+        def __init__(self, key): pass
+        def list_pods(self): return [dict(live_pod("pod-x", name="fake"), **LISTED)]
+        def get_pod(self, pid): return {"id": pid, "ssh": SSH_DIRECT}
+        def pod_system_log(self, pid): return []
+        def account(self): return {}
+    monkeypatch.setenv("RUNPOD_API_KEY", "fake")
+    monkeypatch.setattr(cli, "RunPodClient", Fake)
+    assert cli.main(["status", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)["rows"][0]
+    assert (row["ssh_host"], row["ssh_port"], row["ssh_user"]) == ("203.0.113.7", 40123, "root")
+
+
 def test_ssh_info_offline_is_none():
     rep = status.build(NOW, {"pod-test-1": managed()}, None)
     assert rep.rows[0].ssh_host is None

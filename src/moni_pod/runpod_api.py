@@ -26,10 +26,11 @@ class RunPodError(RuntimeError):
         self.status = status
 
 
-def urllib_transport(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
+def urllib_transport(method: str, url: str, headers: dict, body: bytes | None,
+                     timeout: float = 30) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()

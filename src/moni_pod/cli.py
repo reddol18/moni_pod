@@ -35,6 +35,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 live = client.list_pods()
             except (RunPodError, OSError) as e:
                 errors.append(f"could not list pods: {e} - showing ledger only")
+            if live is not None:
+                live = status.fill_ssh(live, lambda pid: client.get_pod(pid))  # issue 3: the list omits ssh.direct
             if live is not None and not args.no_sync:
                 changes = sync_mod.plan(ledger_pods, live, now, client.pod_system_log)
                 if changes:
@@ -260,9 +262,18 @@ def explain_spend(sub: str, argv: list[str], session_id: str) -> str:
     return ""
 
 
+def read_hook_stdin() -> str:
+    """Claude Code sends UTF-8. Issue 2: `sys.stdin.read()` decodes with the locale (cp949 on Korean Windows),
+    turning Korean args into lone surrogates. Read the bytes; `utf-8-sig` also drops a BOM (PowerShell 5.1 pipes)."""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is None:  # already text (tests, embedded callers)
+        return sys.stdin.read()
+    return buf.read().decode("utf-8-sig", errors="replace")
+
+
 def cmd_hook(args: argparse.Namespace) -> int:
     """Hook entry points. Read the event JSON on stdin, print the hook JSON output."""
-    event = json.loads(sys.stdin.read() or "{}")
+    event = json.loads(read_hook_stdin() or "{}")
     trace = os.environ.get("MONI_POD_HOOK_TRACE")  # test aid: record which calls reached the hook
     if trace:
         with open(trace, "a", encoding="utf-8") as f:
@@ -278,7 +289,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
     else:
         out = lock.handle_pre_tool_use(event, explain=explain_spend)
     if out:
-        print(json.dumps(out))
+        print(json.dumps(out))  # ASCII-escaped: safe whatever the console code page
     return 0
 
 

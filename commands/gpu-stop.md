@@ -2,6 +2,12 @@
 description: Stop or delete a RunPod pod started with moni_pod, after confirming results were copied off; shows the final cost.
 argument-hint: "[pod name or id]"
 disable-model-invocation: true
+# Issue 5: the `!` pre-run below aborts the whole command unless a permission rule allows it.
+# - shell: powershell -> runs via the PowerShell tool where it is on (Windows), else Bash. With Git Bash installed
+#   the default is Bash, which many Windows setups deny outright (a deny rule beats allowed-tools).
+# - allowed-tools pre-approves only the read-only status call, for this turn only.
+shell: powershell
+allowed-tools: Bash(uv run --quiet --project * moni-pod status *) PowerShell(uv run --quiet --project * moni-pod status *)
 ---
 
 The user typed `/moni-pod:gpu-stop`. A one-time approval token for deleting was just issued by the moni_pod hook.

@@ -44,8 +44,12 @@ def file_lock(lock_path: Path, timeout: float = 10.0) -> Iterator[None]:
 
 def write_json_atomic(path: Path, payload: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # issue 2: a failed write left a 0-byte .tmp behind
+        raise
 
 
 def read_json(path: Path, default: dict) -> dict:
