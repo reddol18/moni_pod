@@ -1,6 +1,6 @@
 import pytest
 
-from moni_pod import guard, start
+from moni_pod import guard, start, ttl
 from moni_pod.ledger import Ledger, parse_iso
 from moni_pod.registry import ImageCommand
 from moni_pod.settings import Settings
@@ -81,7 +81,7 @@ def test_quote_gpu_template_hand_values():
     assert b["mounts"] == {"persistent": {"size": 50, "path": "/workspace"}}
     assert b["cmd"] == ["/opt/nvidia/nvidia_entrypoint.sh", "/start.sh"]
     assert b["entrypoint"][:2] == ["/bin/sh", "-c"]
-    assert b["env"] == {"A": "1", "MONI_POD_TTL_SEC": "7200"}
+    assert b["env"] == {"A": "1", "MONI_POD_TTL_SEC": "7200", "MONI_POD_TTL_SCRIPT": ttl.WATCHDOG}
     assert "templateId" not in b  # template resolved client-side so the wrapper is explicit
 
 

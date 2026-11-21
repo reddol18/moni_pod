@@ -32,10 +32,19 @@ def test_wrap_structure():
     w = ttl.wrap(["/start.sh"], 600)
     assert w["entrypoint"][:2] == ["/bin/sh", "-c"] and w["entrypoint"][3] == "moni-pod-ttl"
     assert w["cmd"] == ["/start.sh"]
-    assert w["env"] == {"MONI_POD_TTL_SEC": "600"}
-    assert "terminate" not in w["entrypoint"][2]  # stop only
+    assert w["env"] == {"MONI_POD_TTL_SEC": "600", "MONI_POD_TTL_SCRIPT": ttl.WATCHDOG}
+    assert "terminate" not in w["env"]["MONI_POD_TTL_SCRIPT"]  # stop only
     with pytest.raises(ValueError):
         ttl.wrap(["/start.sh"], 0)
+
+
+@pytest.mark.parametrize("pattern", ["curl", "wget", "python", "runpodctl", "RUNPOD_API_KEY", "action"])
+def test_watchdog_command_line_dodges_pkill_f(pattern):
+    """Issue 6: `pkill -f curl` matched the watchdog's command line (the script text) and killed it."""
+    w = ttl.wrap(["/start.sh"], 600)
+    cmdline = " ".join(w["entrypoint"])  # what /proc/<pid>/cmdline shows for the watchdog sh
+    assert pattern not in cmdline
+    assert w["entrypoint"] == ["/bin/sh", "-c", 'eval "$MONI_POD_TTL_SCRIPT"', "moni-pod-ttl"]
 
 
 @pytest.mark.parametrize("argv", [[], ["/bin/bash"], ["bash"]])
@@ -60,7 +69,7 @@ def test_watchdog_runs_original_command_and_stops(tmp_path):
     fake.chmod(0o755)
     out = tmp_path / "ran.txt"
     w = ttl.wrap(["sh", "-c", f'echo "orig:$0" > "{out.as_posix()}"; sleep 3', "x"], 1)
-    env = dict(os.environ, MONI_POD_TTL_SEC="1", RUNPOD_POD_ID="pod-fake", RUNPOD_API_KEY="k",
+    env = dict(os.environ, **w["env"], RUNPOD_POD_ID="pod-fake", RUNPOD_API_KEY="k",
                MONI_POD_DEADLINE_FILE=(tmp_path / "deadline").as_posix(),
                # sh's own dir too: on Windows, Git's usr/bin (sleep, sh) is not always on PATH
                PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))

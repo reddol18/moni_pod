@@ -41,7 +41,20 @@ estimate capped at the deadline; (b) sync with RunPod in the hook. The user chos
 - Real run against RunPod (read-only) with a temporary ledger holding a stale RUNNING record for a pod RunPod does not
   list: the hook marked it TERMINATED and showed nothing as running; it took ~1 s.
 
-## Not covered here
+## Side note in the same issue: `pkill -f curl` killed the TTL watchdog
 
-The issue's side note — `pkill -f curl` inside the pod killed the TTL watchdog because its `sh -c` script text is on
-the command line — needs a pod-creation change and a paid live check; tracked separately.
+The watchdog script was the `sh -c` argument, so its text (with `curl`, `wget`, `python3`, `runpodctl`) was on the
+command line of PID 1 and the watchdog subshell; `pkill -f curl` matched and killed them, the container restarted and
+the deadline moved.
+
+Decision: the script moves to the env var `MONI_POD_TTL_SCRIPT`; the entrypoint is
+`["/bin/sh", "-c", "eval \"$MONI_POD_TTL_SCRIPT\"", "moni-pod-ttl"]`. `eval` keeps `"$@"`, so the original command is
+still `exec`ed. `pkill -f` reads `/proc/<pid>/cmdline`, not the environment. Pods created before this keep the old
+entrypoint; resume only rewrites `MONI_POD_TTL_SEC`, which both forms read.
+
+Live check (user-approved, 2026-11-21, RTX 3070 COMMUNITY $0.13/h, TTL 15 min, max $0.03): RunPod accepted the
+multi-line env value; `ps` showed `/bin/sh -c eval "$MONI_POD_TTL_SCRIPT" moni-pod-ttl /start.sh`; `pgrep -f` for
+curl/wget/python3/runpodctl matched nothing; `pkill -f curl` matched nothing and the watchdog stayed up. The pod
+stopped itself at 11:39:44Z (deadline 11:39:43Z; time from the system log via the new sync). Spent: $0.03 (balance
+$6.98 → $6.95). The same run confirmed issue 3 (`status --json` showed the direct SSH address 15 s after start) and
+issue 2 (the `/moni-pod:gpu-start` with Korean args minted its token).

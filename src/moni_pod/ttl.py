@@ -3,8 +3,13 @@
 The pod's original command (image ENTRYPOINT + CMD, or the template's override) is kept and
 wrapped: a POSIX `sh -c` script starts a background watchdog, then `exec`s the original argv.
 
-    entrypoint = ["/bin/sh", "-c", WATCHDOG, "moni-pod-ttl"]
+    entrypoint = ["/bin/sh", "-c", BOOT, "moni-pod-ttl"]   # BOOT = eval "$MONI_POD_TTL_SCRIPT"
     cmd        = <original argv>            # becomes "$@" inside the script
+    env        = {MONI_POD_TTL_SCRIPT: WATCHDOG, MONI_POD_TTL_SEC: ...}
+
+Issue 6 (side note): the script used to be the `sh -c` argument itself, so it sat on the command line of the
+watchdog process, and `pkill -f curl` (a common clean-up inside a pod) matched and killed it. The script now comes
+from an env var; the command line only says `eval "$MONI_POD_TTL_SCRIPT"`, which generic patterns don't match.
 
 The watchdog writes a deadline (now + MONI_POD_TTL_SEC, epoch) to /tmp/moni_pod_deadline and
 polls it every ≤20 s, so /gpu-extend can push it over SSH (HQ M3 condition 1). At the deadline it stops the pod with the pod-scoped key RunPod injects
@@ -16,6 +21,8 @@ fallback path in live tests. It only ever stops; it never terminates (PLAN §2.4
 from __future__ import annotations
 
 TTL_ENV = "MONI_POD_TTL_SEC"
+SCRIPT_ENV = "MONI_POD_TTL_SCRIPT"
+BOOT = f'eval "${SCRIPT_ENV}"'  # the whole visible command line of the watchdog (issue 6)
 ARGV0 = "moni-pod-ttl"
 DEADLINE_FILE = "/tmp/moni_pod_deadline"  # epoch seconds; container-local, rewritten on every container start
 
@@ -117,10 +124,10 @@ def wrap(argv: list[str], ttl_sec: int, methods: list[str] | None = None) -> dic
     """Body fragment for POST /v2/pods: entrypoint, cmd, env."""
     if ttl_sec <= 0:
         raise ValueError("ttl_sec must be positive")
-    env = {TTL_ENV: str(int(ttl_sec))}
+    env = {TTL_ENV: str(int(ttl_sec)), SCRIPT_ENV: WATCHDOG}
     if methods:
         bad = [m for m in methods if m not in METHODS]
         if bad:
             raise ValueError(f"unknown stop method(s) {bad}; allowed {METHODS}")
         env["MONI_POD_TTL_METHODS"] = " ".join(methods)
-    return {"entrypoint": ["/bin/sh", "-c", WATCHDOG, ARGV0], "cmd": keep_alive_argv(argv), "env": env}
+    return {"entrypoint": ["/bin/sh", "-c", BOOT, ARGV0], "cmd": keep_alive_argv(argv), "env": env}
