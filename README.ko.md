@@ -47,7 +47,8 @@ moni-pod는 이 도구들이 비워 둔 곳, 즉 에이전트가 쓰는 Pod의 *
    한 번 더 뜹니다. `bypassPermissions`, `auto`를 포함한 모든 권한 모드에서 동작하는 것을 확인했습니다.
 3. **최후 방어선은 Pod 안에 있습니다.** Pod의 시작 명령을 타이머로 감싸서, 합의한 시간(TTL)이 지나면 Pod가
    스스로 정지합니다. PC나 Claude Code가 꺼져 있어도 동작합니다. 기본 2시간, 상한 8시간, 세션 예산 $2이며
-   모두 설정에서 바꿀 수 있습니다.
+   모두 설정에서 바꿀 수 있습니다. 타이머 스크립트는 명령줄이 아니라 환경변수로 넘기므로, Pod 안에서
+   `pkill -f curl` 같은 정리 명령을 써도 타이머가 같이 죽지 않습니다.
 4. **자동 삭제는 없습니다.** 삭제는 `/gpu-stop`에서 결과 파일을 회수했는지 답한 뒤에만 합니다.
 5. **정지해도 요금이 0은 아닙니다.** 정지한 Pod도 디스크 요금이 나갑니다. 상태 화면, 세션 시작 알림,
    상태줄에서 얼마가 얼마 동안 나가고 있는지 보여 줍니다.
@@ -76,6 +77,9 @@ RUNPOD_API_KEY=your-key
 찾는 순서: 환경변수 `RUNPOD_API_KEY` → 플러그인 폴더의 `.env` → `~/.moni_pod/.env` → 작업 폴더 →
 Claude 프로젝트 폴더.
 
+업데이트: 터미널에서 `claude plugin update moni-pod@moni-pod`. 이미 켜져 있는 세션은
+시작할 때 읽은 명령 정의를 계속 쓰므로, 업데이트 후 `/reload-plugins`를 실행하거나 새 세션을 시작하세요.
+
 **RunPod 계정에서는 Auto-Pay를 꺼 두세요.** 선불 크레딧에 Auto-Pay를 끄면 최대 손실은 잔액까지입니다.
 잔액이 $0이 되면 RunPod가 Pod를 정지합니다(네트워크 볼륨이 없는 Pod는 삭제됨). RunPod의 지출 한도
 (기본 시간당 $80)는 견적과 상태 화면에 참고로만 표시합니다. 사용자가 낮출 수 없는 값입니다
@@ -92,8 +96,13 @@ Claude 프로젝트 폴더.
   { "statusLine": { "type": "command", "command": "uv run --quiet --project <plugin dir> moni-pod statusline", "refreshInterval": 60 } }
   ```
   출력 예: `moni_pod: GPU 1 on $0.13/h, next stop 36m | 1 stopped $0.13/day (1 old!)`. 과금 중인 것이 없으면 아무것도 표시하지 않습니다.
+  상태줄은 RunPod를 조회하지 않습니다. 자동 정지 시각이 지난 Pod는 `1 past auto-stop (unverified)`로 표시합니다.
 - **세션 알림**: 세션이 끝나면 OS 알림(Windows 토스트, macOS, Linux `notify-send`)이 뜹니다. 다음 세션을 시작하면
-  켜진 Pod와 디스크 요금이 나가는 정지 Pod 목록을 보여 줍니다. 둘 다 알리기만 하고, 정지나 삭제는 하지 않습니다.
+  먼저 열린 Pod를 RunPod에 조회(읽기만)해서 다른 곳(TTL, 웹 콘솔)에서 일어난 정지·삭제를 기록에 반영한 뒤,
+  켜진 Pod와 디스크 요금이 나가는 정지 Pod 목록을 보여 줍니다. 자동 정지 시각이 지났는데 RunPod에서 아직 켜져 있는
+  Pod는 "TTL 정지 실패"로 경고합니다. RunPod에 연결하지 못하면 "ledger only"로 표시하고, 자동 정지 시각이 지난 Pod는
+  "정지됐을 가능성 높음, 확인 안 됨"으로 보여 주며 추정 요금도 그 시각까지만 셉니다. 둘 다 알리기만 하고, 정지나
+  삭제는 하지 않습니다.
 
 ## 한계
 
@@ -116,6 +125,23 @@ Claude 프로젝트 폴더.
   LOW는 실패할 수 있습니다. COMMUNITY 생성이 실패하면 같은 사양의 SECURE 가격을 보여 주고, 시작할지는
   사용자가 고릅니다.
 - 볼륨이 없으면 TTL로 정지될 때 Pod 안의 모든 것이 지워집니다. GPU Pod는 기본으로 20 GB 볼륨을 붙입니다.
+- 0.1.1 이전에 만든 Pod는 예전 타이머 방식(명령줄에 스크립트)을 그대로 쓰므로 `pkill -f curl`에 타이머가 죽을 수 있습니다.
+
+## 변경 내역
+
+**0.1.1** (2026-11-21) — 실사용에서 나온 버그 수정. 모두 실제 Pod나 실제 Claude Code 실행으로 확인했습니다.
+
+- Bash 도구를 막아 둔 환경(Git Bash가 설치된 Windows에서 흔함)에서 `/gpu-stop`, `/gpu-status`, `/gpu-extend`가
+  시작하자마자 실패했습니다. 시작 전 상태 조회를 가능한 곳에서는 PowerShell로 실행하고, 읽기 전용 호출만 미리
+  허용했습니다([이슈 5](https://github.com/reddol18/moni_pod/issues/5), [ADR-0008](docs/adr/0008-command-pre-run-permissions.md)).
+- 스스로 정지한 Pod가 계속 켜진 것으로 보이고 추정 요금이 몇 시간씩 불어났습니다. 세션 시작 때 먼저 RunPod에
+  조회합니다([이슈 6](https://github.com/reddol18/moni_pod/issues/6), [ADR-0009](docs/adr/0009-session-start-sync.md)).
+- Pod 안의 `pkill -f curl`이 TTL 타이머를 죽였습니다. 타이머 스크립트를 환경변수로 넘깁니다
+  ([이슈 6](https://github.com/reddol18/moni_pod/issues/6)).
+- Windows에서 `/gpu-start` 인자에 한글이 있으면 승인 토큰이 발급되지 않았습니다. 훅이 실패하면 "승인 없음"이 아니라
+  훅 실패로 알립니다([이슈 2](https://github.com/reddol18/moni_pod/issues/2)).
+- RunPod의 Pod 목록 응답에 SSH 주소가 빠져 있어 `moni-pod status --json`에 주소가 나오지 않았습니다. SSH가 있는
+  켜진 Pod는 하나씩 다시 조회합니다([이슈 3](https://github.com/reddol18/moni_pod/issues/3)).
 
 ## 개발
 

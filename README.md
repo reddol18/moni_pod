@@ -48,7 +48,8 @@ idle detection; use the official Idle Monitor for that.
    `bypassPermissions` and `auto`.
 3. **The last line of defense runs inside the pod.** The pod's entrypoint is wrapped with a timer, and the pod
    stops itself when the agreed time (TTL) runs out. It does not depend on your PC or Claude Code being alive.
-   Default 2 h, cap 8 h, session budget $2; all of these can be changed in settings.
+   Default 2 h, cap 8 h, session budget $2; all of these can be changed in settings. The timer script is passed in
+   an environment variable, not on the command line, so a clean-up like `pkill -f curl` inside the pod cannot kill it.
 4. **Nothing is deleted automatically.** Deleting happens only in `/gpu-stop`, after you answer whether the results
    were copied off.
 5. **Stopped does not mean free.** A stopped pod still pays for its disk; status, session start and the status line
@@ -79,6 +80,9 @@ RUNPOD_API_KEY=your-key
 Lookup order: the `RUNPOD_API_KEY` environment variable, then `.env` in the plugin folder,
 `~/.moni_pod/.env`, the working directory, and the Claude project folder.
 
+To update, run `claude plugin update moni-pod@moni-pod` in a terminal. A running session keeps
+the command definitions it loaded at start, so run `/reload-plugins` or start a new session afterwards.
+
 **Also on the RunPod side: keep Auto-Pay off.** With prepaid credit and Auto-Pay disabled, the most you can
 lose is your balance. When the balance hits $0, RunPod stops your pods (pods without a network volume are
 terminated). RunPod's spend limit (default $80/h) is shown in quotes and status for information only. You cannot
@@ -95,9 +99,13 @@ lower it ([RunPod billing docs](https://docs.runpod.io/accounts-billing/billing)
   { "statusLine": { "type": "command", "command": "uv run --quiet --project <plugin dir> moni-pod statusline", "refreshInterval": 60 } }
   ```
   Output example: `moni_pod: GPU 1 on $0.13/h, next stop 36m | 1 stopped $0.13/day (1 old!)`. It prints nothing when nothing is billing.
+  The status line does not call RunPod; a pod past its auto-stop time shows as `1 past auto-stop (unverified)`.
 - **Session warnings**: when a session ends, you get an OS notification (Windows toast, macOS, Linux `notify-send`).
-  When the next session starts, you get a list of running pods and of stopped pods still paying for disk. Both only
-  warn; neither stops or deletes anything.
+  When the next session starts, moni-pod first checks your open pods with RunPod (read-only), records stops and
+  deletions done elsewhere (TTL, web console), then lists running pods and stopped pods still paying for disk. A pod
+  RunPod still reports as running after its auto-stop time is flagged as a failed TTL stop. If RunPod can't be reached,
+  the list is marked "ledger only" and a pod past its auto-stop time is shown as "probably stopped, not verified" with
+  its estimate stopped at that time. Both warnings only warn; neither stops or deletes anything.
 
 ## Limits
 
@@ -121,6 +129,23 @@ These are the known gaps. Each one was found during development and is written u
   LOW can still fail. If a COMMUNITY create fails, the SECURE price for the same spec is shown, and you choose
   whether to start it.
 - Without a volume, everything on the pod is wiped when the TTL stops it. GPU pods get a 20 GB volume by default.
+- Pods created before 0.1.1 keep the old timer form (script on the command line), which `pkill -f curl` can still kill.
+
+## Changes
+
+**0.1.1** (2026-11-21) — fixes from real use, each verified on a live pod or a live Claude Code run:
+
+- `/gpu-stop`, `/gpu-status` and `/gpu-extend` failed before running on setups that deny the Bash tool (common on
+  Windows with Git Bash installed). Their pre-run status call now runs in PowerShell where available and is
+  pre-approved, read-only only ([issue 5](https://github.com/reddol18/moni_pod/issues/5), [ADR-0008](docs/adr/0008-command-pre-run-permissions.md)).
+- A pod that had stopped itself was still shown as running, with an estimate growing for hours. Session start now
+  checks with RunPod first ([issue 6](https://github.com/reddol18/moni_pod/issues/6), [ADR-0009](docs/adr/0009-session-start-sync.md)).
+- `pkill -f curl` inside a pod killed the TTL timer. The timer script now comes from an environment variable
+  ([issue 6](https://github.com/reddol18/moni_pod/issues/6)).
+- Korean (non-ASCII) text in `/gpu-start` arguments broke the approval on Windows; a hook failure now says so instead
+  of looking like a missing approval ([issue 2](https://github.com/reddol18/moni_pod/issues/2)).
+- `moni-pod status --json` returned no SSH address because RunPod's pod list omits it; running pods with SSH are now
+  read one by one ([issue 3](https://github.com/reddol18/moni_pod/issues/3)).
 
 ## Development
 
