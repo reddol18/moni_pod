@@ -51,5 +51,7 @@ allowed-tools: Bash(uv run --quiet --project * moni-pod status *) PowerShell(uv 
 
 - 250 tests pass (`tests/test_commands.py`, 7 new: shell pinned, both rules match each `!` command, rules stay read-only).
 - Real headless runs via `--plugin-dir`: `gpu-status`, `gpu-stop`, `gpu-extend` all render and show status.
-- Installed copies read commands from `~/.claude/plugins/cache/moni-pod/moni-pod/<version>/`, not the source folder;
-  users get the fix only after the plugin is updated/reinstalled.
+- Version bumped to 0.1.1. Correction: during the fix it looked as if the installed plugin read a stale copy under
+  `~/.claude/plugins/cache/moni-pod/moni-pod/<version>/`; it does not. This install reads the source folder directly
+  (`claude plugin update` says so, and every pre-run showed `--project "<source folder>"`). The edits "not taking
+  effect" were the Bash deny rule above. Users of a marketplace install get the fix with the new version.
