@@ -196,6 +196,168 @@ def test_lookups_pass_with_a_hint(cmd):
     assert "moni-pod:gpu-list" in out["hookSpecificOutput"]["additionalContext"]
 
 
+# ---- Modal (ADR-0012 stage 1, user decision 6) -------------------------------------------
+
+def reason(out):
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+MODAL_ASK = [
+    "modal run train.py", "modal deploy app.py", "modal serve web.py", "modal shell app.py::f",
+    "modal launch jupyter --gpu a10g", "python -m modal run job.py", "python3 -m modal deploy app.py",
+    "uv run modal run job.py", "cd proj && modal run job.py::main --n 3", "C:/venv/Scripts/modal.exe run x.py",
+    "python -c \"import modal; f = modal.Function.from_name('a', 'f'); print(f.remote(1))\"",
+    "python -c \"import modal\nsb = modal.Sandbox.create(app=app, gpu='A10')\"",
+    "python -c \"from modal import App; list(f.map([1, 2]))\"",
+    "@'\nimport modal\ncall = f.spawn(3)\n'@ | python -",
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", MODAL_ASK)
+def test_modal_spending_always_asks(cmd, tool):
+    out = shell(cmd, tool=tool)
+    assert decision(out) == "ask"
+    r = reason(out)
+    assert "cannot enforce a timeout/TTL on agent-written Modal code" in r
+    assert "count against the same session budget" in r
+    assert " ".join(cmd.split())[:60] in r  # the command itself is shown
+
+
+def test_modal_ask_shows_session_budget_left():
+    from moni_pod.ledger import Ledger
+    from tests.conftest import make_record
+    out = shell("modal run job.py")
+    assert "session budget left: $2.00" in reason(out)  # default budget, nothing committed
+    Ledger().upsert(make_record(pod_id="p1", session_id=SESSION, cost_per_hr=0.5, running_disk_per_hr=0.0,
+                                ttl_sec=3600, runs=[{"start": "2026-10-06T10:00:00Z", "stop": "2026-10-06T11:00:00Z"}]))
+    left = lock.session_budget_left(SESSION)
+    assert left is not None and left < 2.0
+    assert f"session budget left: ${left:.2f}" in reason(shell("modal run job.py"))
+
+
+def test_modal_ask_budget_omitted_when_unreadable(monkeypatch):
+    monkeypatch.setattr(lock, "session_budget_left", lambda s: None)
+    r = reason(shell("modal deploy app.py"))
+    assert "session budget left" not in r and r.endswith("same session budget.")
+
+
+def test_modal_ask_from_subagent_names_it():
+    ev = {"tool_name": "Bash", "tool_input": {"command": "modal run job.py"}, "session_id": SESSION,
+          "agent_id": "agent-123", "agent_type": "general-purpose"}
+    out = lock.handle_pre_tool_use(ev)
+    assert decision(out) == "ask" and "subagent 'general-purpose'" in reason(out)
+    ev["tool_name"] = "PowerShell"
+    assert decision(lock.handle_pre_tool_use(ev)) == "ask"
+
+
+def test_modal_ask_every_call_no_carry_over():
+    assert decision(shell("modal run job.py")) == "ask"
+    assert decision(shell("modal run job.py")) == "ask"  # no token, no memory: the second call asks again
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", [
+    "modal volume rm outputs /results/a.png", "modal volume delete outputs", "python -m modal volume rm v /x",
+    "modal token set --token-id a --token-secret b", "modal token new",
+    "echo '[default]' > ~/.modal.toml", "Set-Content $HOME/.modal.toml 'x'", "rm ~/.modal.toml",
+])
+def test_modal_volume_delete_and_token_writes_denied(cmd, tool):
+    out = shell(cmd, tool=tool)
+    assert decision(out) == "deny" and "moni_pod:" in reason(out)
+
+
+def test_modal_token_file_write_tool_denied():
+    for tool in ("Write", "Edit"):
+        out = lock.handle_pre_tool_use({"tool_name": tool, "tool_input": {"file_path": r"C:\Users\u\.modal.toml"}})
+        assert decision(out) == "deny"
+
+
+MODAL_TOKEN_READS = [
+    "cat ~/.modal.toml", "type %USERPROFILE%\\.modal.toml", "Get-Content $HOME/.modal.toml",
+    "gc ~/.modal.toml", "Get-Content -Raw C:\\Users\\u\\.modal.toml", "more ~/.modal.toml", "head -n 5 ~/.modal.toml",
+    "grep token ~/.modal.toml", "Select-String token_secret $HOME\\.modal.toml",
+    "python -c \"print(open('/home/u/.modal.toml').read())\"", "Test-Path ~/.modal.toml; cat ~/.modal.toml",
+    "[IO.File]::ReadAllText(\"$HOME\\.modal.toml\")",
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", MODAL_TOKEN_READS)
+def test_modal_token_file_shell_reads_denied(cmd, tool):
+    out = shell(cmd, tool=tool)
+    assert decision(out) == "deny"
+    assert "never read, printed or copied" in reason(out)
+
+
+@pytest.mark.parametrize("cmd", ["Test-Path ~/.modal.toml", "Test-Path -Path \"$HOME\\.modal.toml\"",
+                                 "test -f ~/.modal.toml", "[ -e ~/.modal.toml ]"])
+def test_modal_token_file_existence_check_passes(cmd):
+    assert shell(cmd) is None
+
+
+@pytest.mark.parametrize("tool,ti", [
+    ("Read", {"file_path": r"C:\Users\u\.modal.toml"}), ("Read", {"file_path": "/home/u/.modal.toml"}),
+    ("Grep", {"pattern": "token", "path": "/home/u/.modal.toml"}),
+])
+def test_modal_token_file_read_tool_denied(tool, ti):
+    out = lock.handle_pre_tool_use({"tool_name": tool, "tool_input": ti})
+    assert decision(out) == "deny" and "never read" in reason(out)
+
+
+def test_other_reads_pass():
+    assert lock.handle_pre_tool_use({"tool_name": "Read", "tool_input": {"file_path": "/home/u/modal_app.py"}}) is None
+    assert lock.handle_pre_tool_use({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "src"}}) is None
+
+
+def test_hooks_json_routes_token_file_reads():
+    from pathlib import Path
+    from fnmatch import fnmatchcase
+    cfg = json.loads((Path(__file__).parents[1] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    group = next(g for g in cfg["hooks"]["PreToolUse"] if g["matcher"] == "Read")
+    assert [h["if"] for h in group["hooks"]] == ["Read(~/.modal.toml)"]  # narrow: other reads never start uv
+    for tool in ("Bash", "PowerShell"):
+        pats = [h["if"][len(tool) + 1:-1] for h in next(g for g in cfg["hooks"]["PreToolUse"]
+                                                         if g["matcher"] == tool)["hooks"]]
+        for cmd in MODAL_TOKEN_READS:
+            assert any(fnmatchcase(cmd, p) for p in pats), (tool, cmd)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", [
+    "modal app list", "modal app stop my-app", "modal app logs my-app", "modal billing report --for 'last month'",
+    "modal --help", "modal volume ls outputs", "modal volume get outputs /a.png .",
+    "python my_job.py",  # imports modal inside the file: not seen (documented limit)
+    "python -c \"import modal; print(modal.__version__)\"",
+    "grep -r 'modal dialog' src", "npm run build -- --modal",
+])
+def test_modal_reads_and_stop_pass(cmd, tool):
+    assert shell(cmd, tool=tool) is None
+
+
+def test_modal_ask_and_moni_pod_spend_in_one_command():
+    out = shell(f"{MONI} start --session sess-A --cpu cpu3c && modal run x.py")
+    assert decision(out) == "deny"  # no token: the deny wins over the ask
+    guard.mint("start", SESSION)
+    out = shell(f"{MONI} start --session sess-A --cpu cpu3c && modal run x.py", explain=lambda *a: "PRICE")
+    assert decision(out) == "ask" and "PRICE" in reason(out) and "agent-run Modal" in reason(out)
+
+
+def test_hooks_json_routes_modal_commands_to_the_hook():
+    """The `if` filters must cover every Modal pattern, for both shells, without a bare *modal* catch-all."""
+    from pathlib import Path
+    from fnmatch import fnmatchcase
+    cfg = json.loads((Path(__file__).parents[1] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    for tool in ("Bash", "PowerShell"):
+        group = next(g for g in cfg["hooks"]["PreToolUse"] if g["matcher"] == tool)
+        pats = [h["if"][len(tool) + 1:-1] for h in group["hooks"]]
+        assert "*modal*" not in pats
+        for cmd in MODAL_ASK[:-1] + ["modal volume rm v /x", "modal token new", "rm ~/.modal.toml"]:
+            assert any(fnmatchcase(cmd, p) for p in pats), (tool, cmd)
+        for cmd in ("modal app list", "grep -r 'modal dialog' src", "git status"):
+            assert not any(fnmatchcase(cmd, p) for p in pats), (tool, cmd)
+
+
 def test_session_start_always_points_to_gpu_list():
     from moni_pod import notify
     out = notify.session_start({"source": "startup"})

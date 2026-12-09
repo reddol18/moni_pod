@@ -49,7 +49,18 @@
             "if": "Bash(*moni_pod*)",
             "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use",
             "timeout": 60
-          }
+          },
+          { "type": "command", "if": "Bash(*modal run*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal deploy*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal serve*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal shell*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal launch*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal volume*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal token*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*import modal*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*from modal*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*.modal.toml*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "Bash(*modal.exe *)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 }
         ]
       },
       {
@@ -78,7 +89,18 @@
             "if": "PowerShell(*moni_pod*)",
             "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use",
             "timeout": 60
-          }
+          },
+          { "type": "command", "if": "PowerShell(*modal run*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal deploy*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal serve*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal shell*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal launch*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal volume*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal token*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*import modal*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*from modal*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*.modal.toml*)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 },
+          { "type": "command", "if": "PowerShell(*modal.exe *)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 60 }
         ]
       },
       {
@@ -95,7 +117,15 @@
             "if": "Edit(~/.moni_pod/**)",
             "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use",
             "timeout": 30
-          }
+          },
+          { "type": "command", "if": "Write(~/.modal.toml)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 30 },
+          { "type": "command", "if": "Edit(~/.modal.toml)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 30 }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          { "type": "command", "if": "Read(~/.modal.toml)", "command": "uv run --quiet --project \"${CLAUDE_PLUGIN_ROOT}\" moni-pod hook pre-tool-use", "timeout": 30 }
         ]
       }
     ],

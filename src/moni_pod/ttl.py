@@ -82,6 +82,11 @@ echo "$initial" > "$dl_file"
   done
   echo "[moni_pod] TTL stop FAILED - stop this pod manually"
 ) &
+# Issue 8: optional model prefetch, started after the watchdog and in its own background subshell, so it can
+# neither delay the auto-stop nor keep the pod alive past it.
+if [ -n "${MONI_POD_PREFETCH_SCRIPT:-}" ]; then
+  ( eval "$MONI_POD_PREFETCH_SCRIPT" ) >> "${MONI_POD_PREFETCH_LOG:-/tmp/moni_pod_prefetch.log}" 2>&1 &
+fi
 if [ "$#" -gt 0 ]; then exec "$@"; fi
 exec sleep infinity
 """.strip()

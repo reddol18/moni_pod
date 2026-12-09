@@ -112,3 +112,43 @@ def render_list(offers: list[GpuOffer], checked: bool, *, count: int = 1, min_vr
     lines.append("Stock is a level (LOW/MEDIUM/HIGH), not a reservation: LOW can still fail at create. "
                  "Start one with /moni-pod:gpu-start.")
     return "\n".join(lines)
+
+
+def modal_rows(min_vram: int = 0) -> list[dict]:
+    """The static Modal table (assumptions.MODAL_GPUS) as plain rows. Nothing is read from Modal."""
+    from . import assumptions as A
+    credit = A.MODAL_STARTER_CREDIT_USD.value
+    out = []
+    for g in A.MODAL_GPUS:
+        if min_vram and (g.vram_gb is None or g.vram_gb.value < min_vram):
+            continue
+        out.append({"name": g.name, "gpu_arg": g.gpu_arg, "vram_gb": None if g.vram_gb is None else g.vram_gb.value,
+                    "usd_per_sec": g.usd_per_sec.value, "usd_per_hr": round(g.usd_per_hr, 4),
+                    "starter_credit_hours": round(credit / g.usd_per_hr, 1), "tag": g.usd_per_sec.tag,
+                    "source": g.usd_per_sec.source})
+    return out
+
+
+def render_modal_list(min_vram: int = 0, session_budget: float | None = None) -> str:
+    from . import assumptions as A
+    credit = A.MODAL_STARTER_CREDIT_USD.value
+    lines = [f"Modal GPUs - STATIC price table (assumed, {A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}). "
+             "No stock, nothing read from Modal.",
+             f"{'GPU':12s} {'gpu=':10s} {'VRAM':>5s} {'$/s':>9s} {'$/h':>6s}  {'h on $' + format(credit, 'g'):>8s}"]
+    rows = modal_rows(min_vram)
+    for r in rows:
+        vram = f"{r['vram_gb']:>4g}G" if r["vram_gb"] is not None else "    ?"
+        lines.append(f"{r['name']:12s} {r['gpu_arg']:10s} {vram} {r['usd_per_sec']:>9.6f} {r['usd_per_hr']:>6.2f}  "
+                     f"{r['starter_credit_hours']:>7.1f}h")
+    if not rows:
+        lines.append("(no Modal GPU matches)")
+    lines += [f"'h on ${credit:g}' = hours the Starter plan's '$30 / month free credits' ({A.MODAL_PRICING_URL}) cover, "
+              "GPU only; moni-pod cannot read your remaining credit.",
+              "GPU only: Modal also bills CPU and memory per second. Billing is per second, no idle cost after "
+              f"scaledown_window (default {A.MODAL_SCALEDOWN_SEC.value:g} s, {A.MODAL_COLD_START_URL}).",
+              "Not startable from moni-pod yet (ADR-0012 stage 2+). Agent-run `modal run/deploy/serve/shell` always "
+              "asks you first."]
+    if session_budget is not None:
+        lines.append(f"Modal runs count against the same moni-pod session budget (${session_budget:.2f}); when you "
+                     "create a Modal account, set its workspace spend budget to match.")
+    return "\n".join(lines)

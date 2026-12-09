@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -81,6 +82,190 @@ def test_watchdog_runs_original_command_and_stops(tmp_path):
     assert out.read_text().strip() == "orig:x"  # original command ran via exec "$@"
     assert log.read_text().strip() == "pod stop pod-fake"
     assert "TTL reached" in proc.stdout
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_ttl_stop_fires_while_slow_prefetch_still_runs(tmp_path):
+    """Issue 8: the prefetch runs in its own background subshell after the watchdog; a download still running at
+    the deadline neither delays nor blocks the stop, and the original command still runs."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "stop.log"
+    fake = bindir / "runpodctl"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{log.as_posix()}"\nexit 0\n', newline="\n")
+    fake.chmod(0o755)
+    marker = tmp_path / "prefetch.txt"
+    out = tmp_path / "ran.txt"
+    slow_prefetch = f'echo started > "{marker.as_posix()}"; sleep 8; echo finished >> "{marker.as_posix()}"'
+    w = ttl.wrap(["sh", "-c", f'echo "orig:$0" > "{out.as_posix()}"; sleep 3', "x"], 1)
+    env = dict(os.environ, **w["env"], RUNPOD_POD_ID="pod-fake", RUNPOD_API_KEY="k",
+               MONI_POD_PREFETCH_SCRIPT=slow_prefetch,
+               MONI_POD_PREFETCH_LOG=(tmp_path / "prefetch.log").as_posix(),
+               MONI_POD_DEADLINE_FILE=(tmp_path / "deadline").as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    t0 = time.time()
+    proc = subprocess.run([SH, "-c", w["entrypoint"][2], w["entrypoint"][3], *w["cmd"]],
+                          env=env, capture_output=True, text=True, timeout=30)
+    deadline = time.time() + 10
+    while time.time() < deadline and not log.exists():
+        time.sleep(0.2)
+    stopped_after = time.time() - t0
+    assert log.read_text().strip() == "pod stop pod-fake"  # TTL stop fired
+    assert out.read_text().strip() == "orig:x"  # original command ran via exec "$@"
+    assert marker.read_text().strip() == "started"  # prefetch started and was still running at the stop
+    assert stopped_after < 8, stopped_after
+    assert "TTL reached" in proc.stdout
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_prefetch_script_writes_status(tmp_path):
+    """Run the in-pod PREFETCH_SH + PREFETCH_PY for real, with a fake `uv` and a fake huggingface_hub."""
+    import json
+    import sys
+    from moni_pod import prefetch
+    bindir, lib = tmp_path / "bin", tmp_path / "lib" / "huggingface_hub"
+    bindir.mkdir()
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text(
+        "import os, json\n"
+        "def snapshot_download(repo_id, allow_patterns=None, local_dir=None):\n"
+        "    os.makedirs(os.path.join(local_dir, '.cache'), exist_ok=True)\n"
+        "    open(os.path.join(local_dir, '.cache', 'x'), 'wb').write(b'0' * 50)\n"
+        "    open(os.path.join(local_dir, 'w.safetensors'), 'wb').write(b'0' * 1000)\n"
+        "    json.dump({'repo': repo_id, 'allow': allow_patterns, 'token': os.environ.get('HF_TOKEN')},\n"
+        "              open(os.path.join(local_dir, 'call.json'), 'w'))\n")
+    uv = bindir / "uv"  # drops `run --no-project ... python3`, runs this test's python with the rest
+    uv.write_text('#!/bin/sh\nwhile [ "$1" != "python3" ]; do shift; done; shift\n'
+                  f'exec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n")
+    uv.chmod(0o755)
+    pf_env = prefetch.env("org/m", ["*.safetensors", "*.json"], root=(tmp_path / "models").as_posix())
+    env = dict(os.environ, **pf_env, PYTHONPATH=(tmp_path / "lib").as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    st = json.loads((tmp_path / "models" / "org" / "m" / ".moni_pod_prefetch.json").read_text())
+    assert st["state"] == "done" and st["model"] == "org/m"
+    assert st["started"] <= st["download_started"] <= st["finished"]
+    call = json.loads((tmp_path / "models" / "org" / "m" / "call.json").read_text())
+    assert call == {"repo": "org/m", "allow": ["*.safetensors", "*.json"], "token": None}
+    assert st["bytes"] >= 1000 and st["bytes"] < 1050 + 200  # .cache excluded (status file itself may count)
+
+
+def _fake_hf(tmp_path, slow_repo_suffix=None, slow_sec=0):
+    """Fake `uv` (runs this test's python) and fake huggingface_hub; a repo ending in `slow_repo_suffix` sleeps."""
+    import sys
+    bindir, lib = tmp_path / "bin", tmp_path / "lib" / "huggingface_hub"
+    bindir.mkdir()
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text(
+        "import os, json, time\n"
+        "def snapshot_download(repo_id, allow_patterns=None, local_dir=None):\n"
+        f"    if {slow_repo_suffix!r} and repo_id.endswith({slow_repo_suffix!r}):\n"
+        f"        time.sleep({slow_sec})\n"
+        "    open(os.path.join(local_dir, 'w.safetensors'), 'wb').write(b'0' * (1000 if 'a' in repo_id else 3000))\n"
+        "    json.dump({'repo': repo_id, 'allow': allow_patterns, 't': time.time()},\n"
+        "              open(os.path.join(local_dir, 'call.json'), 'w'))\n")
+    uv = bindir / "uv"
+    uv.write_text('#!/bin/sh\nwhile [ "$1" != "python3" ]; do shift; done; shift\n'
+                  f'exec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n")
+    uv.chmod(0o755)
+    return bindir, tmp_path / "lib"
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_prefetch_script_two_models_sequential_status_each(tmp_path):
+    """Issue 12: the in-pod script downloads both models one after another, each with its own status JSON."""
+    import json
+    from moni_pod import prefetch
+    bindir, lib = _fake_hf(tmp_path)
+    root = (tmp_path / "models").as_posix()
+    pf_env = prefetch.env(["org/a", "org/b2"], ["*.safetensors"], root=root)
+    env = dict(os.environ, **pf_env, PYTHONPATH=lib.as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    sts = {r: json.loads((tmp_path / "models" / "org" / r / ".moni_pod_prefetch.json").read_text()) for r in ("a", "b2")}
+    calls = {r: json.loads((tmp_path / "models" / "org" / r / "call.json").read_text()) for r in ("a", "b2")}
+    assert sts["a"]["state"] == sts["b2"]["state"] == "done"
+    assert sts["a"]["model"] == "org/a" and sts["b2"]["model"] == "org/b2"
+    assert calls["a"]["allow"] == calls["b2"]["allow"] == ["*.safetensors"]  # shared include
+    assert sts["a"]["finished"] <= sts["b2"]["download_started"]  # sequential: b2 starts after a is finished
+    assert calls["a"]["t"] <= calls["b2"]["t"]
+    assert 1000 <= sts["a"]["bytes"] < 1500 and 3000 <= sts["b2"]["bytes"] < 3500  # each its own directory
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_prefetch_script_first_model_fails_second_still_runs(tmp_path):
+    import json
+    from moni_pod import prefetch
+    bindir, lib = _fake_hf(tmp_path)
+    (lib / "huggingface_hub" / "__init__.py").write_text(
+        "import os\n"
+        "def snapshot_download(repo_id, allow_patterns=None, local_dir=None):\n"
+        "    if repo_id == 'org/a': raise RuntimeError('401 Unauthorized')\n"
+        "    open(os.path.join(local_dir, 'w.bin'), 'wb').write(b'0' * 10)\n")
+    pf_env = prefetch.env(["org/a", "org/b"], None, root=(tmp_path / "models").as_posix())
+    env = dict(os.environ, **pf_env, PYTHONPATH=lib.as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 1
+    a = json.loads((tmp_path / "models" / "org" / "a" / ".moni_pod_prefetch.json").read_text())
+    b = json.loads((tmp_path / "models" / "org" / "b" / ".moni_pod_prefetch.json").read_text())
+    assert a["state"] == "failed" and "401" in a["error"] and b["state"] == "done"
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_ttl_stop_fires_while_second_model_downloads(tmp_path):
+    """Issue 12: with two models, the TTL stop fires on time while the second (slow) download is still running."""
+    import json
+    from moni_pod import prefetch
+    bindir, lib = _fake_hf(tmp_path, slow_repo_suffix="slow", slow_sec=10)
+    log = tmp_path / "stop.log"
+    fake = bindir / "runpodctl"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{log.as_posix()}"\nexit 0\n', newline="\n")
+    fake.chmod(0o755)
+    models = tmp_path / "models"
+    pf_env = prefetch.env(["org/a", "org/slow"], None, root=models.as_posix())
+    w = ttl.wrap(["sleep", "4"], 3)
+    env = dict(os.environ, **w["env"], **pf_env, RUNPOD_POD_ID="pod-fake", RUNPOD_API_KEY="k",
+               PYTHONPATH=lib.as_posix(),
+               MONI_POD_PREFETCH_LOG=(tmp_path / "prefetch.log").as_posix(),
+               MONI_POD_DEADLINE_FILE=(tmp_path / "deadline").as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    t0 = time.time()
+    out_file = tmp_path / "out.txt"
+    with open(out_file, "w") as out:
+        subprocess.run([SH, "-c", w["entrypoint"][2], w["entrypoint"][3], *w["cmd"]], env=env,
+                       stdout=out, stderr=subprocess.STDOUT, timeout=30)
+    deadline = time.time() + 15
+    while time.time() < deadline and not log.exists():
+        time.sleep(0.2)
+    stopped_after = time.time() - t0
+    assert log.exists(), out_file.read_text()
+    a = json.loads((models / "org" / "a" / ".moni_pod_prefetch.json").read_text())
+    b = json.loads((models / "org" / "slow" / ".moni_pod_prefetch.json").read_text())
+    assert log.read_text().strip() == "pod stop pod-fake"
+    assert a["state"] == "done"
+    assert b["state"] in ("installing", "downloading"), b  # second download still running at the stop
+    assert stopped_after < 10, stopped_after
+
+
+def test_prefetch_does_not_change_the_watchdog_command_line():
+    """Issue 6 still holds with a prefetch: the script texts live in env vars, not on any command line."""
+    from moni_pod import prefetch
+    w = ttl.wrap(["/start.sh"], 600)
+    assert w["entrypoint"] == ["/bin/sh", "-c", 'eval "$MONI_POD_TTL_SCRIPT"', "moni-pod-ttl"]
+    assert 'eval "$MONI_POD_PREFETCH_SCRIPT"' in ttl.WATCHDOG  # started by eval, text stays in the env
+    env = prefetch.env("org/m", ["*.json"], hf_secret="s")
+    for k in (prefetch.SCRIPT_ENV, prefetch.PY_ENV):
+        assert k in env
+    # the in-pod python reads its code from the env too, so `pkill -f` patterns on its command line see only
+    # `python3 -c "import os; exec(os.environ[...])"`, never the token or the repo script
+    assert "exec(os.environ[\"MONI_POD_PREFETCH_PY\"])" in prefetch.PREFETCH_SH
+    assert "{{ RUNPOD_SECRET_s }}" not in prefetch.PREFETCH_SH + prefetch.PREFETCH_PY
 
 
 def test_wrap_methods_env():

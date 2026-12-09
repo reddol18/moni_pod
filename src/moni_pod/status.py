@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from . import cost
+from . import prefetch as prefetch_mod
 from .ledger import EXITED, RUNNING, TERMINATED, PodRecord, parse_iso
 
 # RunPod statuses that mean "compute is being billed".
@@ -39,6 +40,8 @@ class PodRow:
     ssh_host: str | None = None
     ssh_port: int | None = None
     ssh_user: str | None = None
+    # Issue 8: model prefetch line (download time and its billed cost, apart from the run total).
+    prefetch: str | None = None
 
 
 @dataclass
@@ -202,6 +205,7 @@ def build(now: datetime, ledger_pods: dict[str, PodRecord], live_pods: list[dict
             ssh_host=ssh[0] if ssh else None,
             ssh_port=ssh[1] if ssh else None,
             ssh_user=ssh[2] if ssh else None,
+            prefetch=prefetch_mod.summary_line(rec.prefetch) if rec else None,
         ))
     rows.sort(key=lambda r: (not r.this_session, r.status not in LIVE_RUNNING, r.name))
     expected = 0.0
@@ -259,6 +263,8 @@ def render_text(rep: StatusReport) -> str:
                    f"{_dur(r.elapsed_sec):>8} {_dur(r.ttl_left_sec):>8} {est:>8}")
         if r.ssh_host:
             out.append(f"{'':4}ssh: {ssh_command(r.ssh_host, r.ssh_port, r.ssh_user)}")
+        if r.prefetch:
+            out.append(f"{'':4}prefetch: {r.prefetch}".replace("<id>", r.pod_id))
         for n in r.notes:
             out.append(f"{'':4}- {n}")
     out.append("")

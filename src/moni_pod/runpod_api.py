@@ -94,6 +94,12 @@ class RunPodClient:
             params = {"include": "AVAILABILITY", "product": "POD", "cloud": cloud.upper(), "count": count}
         return self._request("GET", "/catalog/gpus", params).get("gpus", [])
 
+    def list_datacenters(self) -> list[dict]:
+        """Data centers with per-GPU pod stock: `gpuAvailability[] {id, name, availability}` (read-only).
+        `/catalog/gpus` has no data-center filter; this is the only per-DC stock view (issue 7, ADR-0011)."""
+        data = self._request("GET", "/catalog/datacenters", {"include": "GPU_AVAILABILITY"})
+        return data.get("dataCenters") or data.get("datacenters") or [] if isinstance(data, dict) else list(data or [])
+
     def list_cpu_types(self, vcpu: int | None = None) -> list[dict]:
         """CPU flavors with prices; with `vcpu`, also pod stock (`availability`)."""
         params = {"include": "AVAILABILITY", "product": "POD", "vcpuCount": vcpu} if vcpu else None
@@ -115,6 +121,23 @@ class RunPodClient:
                 if t.get("id") == template_id:
                     return t
         raise RunPodError(404, f"template {template_id!r} not found")
+
+    def list_secret_names(self) -> list[str]:
+        """Names of the account's RunPod secrets (issue 11), read-only: `GET /v2/account/secrets`
+        (https://docs.runpod.io/api-reference-v2/account/list-secrets, scope `secrets:read`, no pagination).
+
+        RunPod documents the value as write-only and never returned; whatever else an item carries (id, description,
+        dates, or a value-like field should one ever appear) is dropped here, before anything can print or store it.
+        """
+        data = self._request("GET", "/account/secrets")
+        items = data.get("secrets") if isinstance(data, dict) else data
+        names = []
+        for s in items or []:
+            n = s.get("name") if isinstance(s, dict) else None
+            if isinstance(n, str) and n:
+                names.append(n)
+        del data, items  # nothing but the names leaves this method
+        return sorted(set(names), key=str.lower)
 
     def account(self) -> dict:
         """Live account numbers: clientBalance, currentSpendPerHr, spendLimit (USD/h cap set in RunPod).

@@ -14,6 +14,7 @@ or start a pod is locked; and each pod stops itself when the agreed time runs ou
 
 ```
 /moni-pod:gpu-list 24           # which 24 GB+ GPUs are in stock, $/h, hours your balance covers
+/moni-pod:gpu-estimate image-flux-dev-1024 10   # which in-stock GPU is cheapest per result, and how long you wait
 /moni-pod:gpu-start 4090 2h     # quote -> you confirm -> pod starts with a 2 h auto-stop
 /moni-pod:gpu-status            # running/stopped pods, TTL left, cost so far, disk still billing, SSH address
 /moni-pod:gpu-extend pod-1 1h   # push back the auto-stop, extra cost confirmed first
@@ -132,6 +133,35 @@ These are the known gaps. Each one was found during development and is written u
 - Pods created before 0.1.1 keep the old timer form (script on the command line), which `pkill -f curl` can still kill.
 
 ## Changes
+
+**0.2.0** (2026-12-09) — cost per result and model prefetch (not yet measured on a live pod; the dogfood sessions
+[issue 9](https://github.com/reddol18/moni_pod/issues/9) and [issue 10](https://github.com/reddol18/moni_pod/issues/10)
+will measure them, see [`docs/dogfood-guide.md`](docs/dogfood-guide.md)):
+
+- `moni-pod estimate` / `/moni-pod:gpu-estimate` (read-only): for a workload (FLUX.1-dev image, Hunyuan3D-2 mesh,
+  Wan2.1 14B video clip, MusicGen large track, Stable Audio Open sound effect, or your own in
+  `~/.moni_pod/workloads.json`) and every in-stock GPU, shows seconds and $
+  per result, time to the first result, total time and cost for N. It recommends the cheapest GPU for N (cold start
+  included) that meets `--max-wait` and the budget (`--budget`, else the session budget, the same for RunPod and Modal
+  rows; when nothing fits it names the cheapest option and the `--budget` it needs), and says when the cheapest GPU
+  per hour is not the cheapest on that same basis. Interactive mode
+  shows keep-warm cost vs cold start; `--sessions-per-month` compares re-downloading the model with a network volume.
+  Every number is tagged measured (`M`, your runs via `moni-pod timing add`) or assumed (`A`, with its source)
+  ([issue 7](https://github.com/reddol18/moni_pod/issues/7), [ADR-0011](docs/adr/0011-estimate-cost-per-result.md)).
+- `moni-pod timing add|import|list` / `/moni-pod:gpu-timing`: record cold and warm generation, startup and download
+  times; `import` reads a JSON Lines file with timing fields only (a line with any other key, such as a prompt,
+  refuses the whole file).
+- `/gpu-start ... --model <hf repo> --include "<patterns>" --hf-secret <RunPod secret name>`: the pod downloads the
+  model in the background from its start, without touching the auto-stop. The quote shows the size, estimated download
+  time and its billed cost next to a network volume's monthly cost; `moni-pod prefetch-status` records the measured
+  download ([issue 8](https://github.com/reddol18/moni_pod/issues/8), [ADR-0010](docs/adr/0010-model-prefetch.md)).
+- Modal, stage 0-1 ([issue 4](https://github.com/reddol18/moni_pod/issues/4), [ADR-0012](docs/adr/0012-modal-backend.md)):
+  `moni-pod list --backend modal` shows a static, dated Modal GPU price table (no account needed);
+  `moni-pod estimate --backend modal|all` adds Modal rows billed per second, checked against the same session budget.
+  Modal is not startable from moni-pod yet. When an agent (or a subagent) runs `modal run/deploy/serve/shell` or inline
+  Python that calls Modal, you are always asked first; deleting Modal volumes and reading or writing the Modal token
+  file (`~/.modal.toml`) are blocked. moni-pod cannot enforce a timeout on Modal code an agent writes, and does not see `python my_job.py` that
+  imports modal inside the file: set a Modal workspace spend budget equal to your moni-pod session budget.
 
 **0.1.1** (2026-11-21) — fixes from real use, each verified on a live pod or a live Claude Code run:
 

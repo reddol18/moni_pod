@@ -1,0 +1,325 @@
+"""Every number `estimate` and the prefetch quote use that is not read live from RunPod (issue 7, ADR-0011).
+
+Each figure carries a tag: `measured` (from ~/.moni_pod/timings.json, our own runs) or `assumed` (published figure,
+scaled figure or placeholder), and a source. Assumed values are replaced by measurements as they come in
+(timings.py). Users can add or override workloads in ~/.moni_pod/workloads.json (see `load_workloads`).
+
+Figures checked on 2026-12-09. A figure with no published source says so ("placeholder - to be measured").
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import config
+from . import timings as timings_mod
+
+PLACEHOLDER = "placeholder - to be measured (issue 10)"
+PLACEHOLDER_ISSUE9 = "placeholder - to be measured (issue 9)"
+
+
+@dataclass(frozen=True)
+class Figure:
+    value: float
+    tag: str  # "measured" | "assumed"
+    source: str
+
+    def label(self) -> str:
+        return "M" if self.tag == "measured" else "A"
+
+
+def assumed(value: float, source: str) -> Figure:
+    return Figure(value, "assumed", source)
+
+
+def measured(value: float, source: str) -> Figure:
+    return Figure(value, "measured", source)
+
+
+# ---- storage ---------------------------------------------------------------------------
+PRICING_URL = "https://docs.runpod.io/pods/pricing"
+NETWORK_VOLUME_USD_PER_GB_MONTH = assumed(0.07, f"RunPod network volume, under 1 TB ({PRICING_URL}, 2026-12-09)")
+NETWORK_VOLUME_USD_PER_GB_MONTH_1TB = assumed(0.05, f"RunPod network volume, over 1 TB ({PRICING_URL}, 2026-12-09)")
+
+
+def network_volume_rate(gb: float) -> Figure:
+    """$/GB-month for a network volume of this size (billed whether a pod runs or not)."""
+    return NETWORK_VOLUME_USD_PER_GB_MONTH_1TB if gb >= 1000 else NETWORK_VOLUME_USD_PER_GB_MONTH
+
+
+# ---- download --------------------------------------------------------------------------
+# No published Hugging Face -> RunPod throughput exists; 0.1 GB/s (~800 Mbit/s) is only a starting point.
+DOWNLOAD_GB_PER_SEC = assumed(0.1, PLACEHOLDER)
+# How the pod downloads (prefetch.py): huggingface_hub >= 0.32 installs hf_xet by itself; HF_XET_HIGH_PERFORMANCE=1
+# is the fast mode. HF_HUB_ENABLE_HF_TRANSFER is deprecated and has no effect.
+HF_FAST_DOWNLOAD_SOURCE = ("https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables, "
+                           "https://huggingface.co/docs/huggingface_hub/guides/download")
+
+
+def download_speed(items: list[timings_mod.Timing]) -> Figure:
+    m = timings_mod.download_gb_per_sec(items)
+    if m:
+        return measured(m[0], f"median of {m[1]} download(s) in timings.json")
+    return DOWNLOAD_GB_PER_SEC
+
+
+# ---- GPU speed -------------------------------------------------------------------------
+# Dense BF16 tensor TFLOPS (no sparsity), keyed by RunPod GPU type id. Used only to scale a published or measured
+# seconds-per-result from one GPU to another: crude (ignores memory bandwidth, kernels, offload). A GPU missing
+# here gets "no data", never a guess.
+_ADA = "https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf"
+_ADA_PRO = ("https://images.nvidia.com/aem-dam/en-zz/Solutions/technologies/"
+            "NVIDIA-ADA-GPU-PROVIZ-Architecture-Whitepaper_1.1.pdf")
+GPU_TFLOPS: dict[str, Figure] = {
+    "NVIDIA GeForce RTX 4090": assumed(165.2, f"Ada whitepaper, FP32 accumulate ({_ADA})"),
+    "NVIDIA GeForce RTX 5090": assumed(209.5, "RTX Blackwell whitepaper (https://images.nvidia.com/aem-dam/Solutions/"
+                                              "geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf)"),
+    "NVIDIA RTX A6000": assumed(154.8, f"Ada pro whitepaper, A6000 column ({_ADA_PRO})"),
+    "NVIDIA RTX 6000 Ada Generation": assumed(364.2, f"Ada pro whitepaper ({_ADA_PRO})"),
+    "NVIDIA RTX A5000": assumed(111.1, "half the sparse 222.2 (https://www.nvidia.com/content/dam/en-zz/Solutions/"
+                                       "products/workstations/nvidia-rtx-a5000-datasheet.pdf)"),
+    "NVIDIA L4": assumed(121.0, f"FP16 tensor, no separate BF16 row ({_ADA})"),
+    "NVIDIA A40": assumed(149.7, f"FP16 tensor, no separate BF16 row ({_ADA})"),
+    "NVIDIA L40": assumed(181.0, f"FP16 tensor, no separate BF16 row ({_ADA})"),
+    "NVIDIA L40S": assumed(362.05, "https://www.nvidia.com/en-us/data-center/l40s/"),
+    "NVIDIA A100 80GB PCIe": assumed(312.0, "https://www.nvidia.com/en-us/data-center/a100/"),
+    "NVIDIA A100-SXM4-80GB": assumed(312.0, "https://www.nvidia.com/en-us/data-center/a100/"),
+    "NVIDIA H100 PCIe": assumed(756.0, "https://www.nvidia.com/en-us/data-center/h100/"),
+    "NVIDIA H100 80GB HBM3": assumed(989.5, "H100 SXM (https://www.nvidia.com/en-us/data-center/h100/)"),
+    "NVIDIA H200": assumed(989.5, "https://www.nvidia.com/en-us/data-center/h200/"),
+}
+
+
+# ---- Modal (ADR-0012 stage 0: static, no account, nothing read from Modal) -------------------
+MODAL_PRICING_URL = "https://modal.com/pricing"
+MODAL_GPU_URL = "https://modal.com/docs/guide/gpu"
+MODAL_COLD_START_URL = "https://modal.com/docs/guide/cold-start"
+MODAL_CHECKED = "2026-12-09"
+_MP = f"{MODAL_PRICING_URL}, checked {MODAL_CHECKED}"
+
+
+@dataclass(frozen=True)
+class ModalGpu:
+    name: str  # as on modal.com/pricing
+    gpu_arg: str  # the `gpu=` string (modal.com/docs/guide/gpu)
+    usd_per_sec: Figure
+    vram_gb: Figure | None  # None = not stated in a source we have
+    speed_ref: str | None  # GPU_TFLOPS key whose speed figure stands in for this GPU; None = no data
+
+    @property
+    def usd_per_hr(self) -> float:
+        return self.usd_per_sec.value * 3600
+
+
+MODAL_GPUS: list[ModalGpu] = [
+    ModalGpu("A10", "A10", assumed(0.000275, _MP),
+             assumed(24, f"'up to 4 GPUs (up to 96 GB GPU RAM)' / 4 ({MODAL_GPU_URL})"), None),
+    ModalGpu("L4", "L4", assumed(0.000206, _MP),
+             assumed(24, "https://www.nvidia.com/en-us/data-center/l4/"), "NVIDIA L4"),
+    ModalGpu("L40S", "L40S", assumed(0.000553, _MP),
+             assumed(48, f"'48 GB of GPU RAM' ({MODAL_GPU_URL})"), "NVIDIA L40S"),
+    ModalGpu("A100 40GB", "A100-40GB", assumed(0.000608, _MP),
+             assumed(40, f"'40 GB of RAM' ({MODAL_GPU_URL})"), "NVIDIA A100-SXM4-80GB"),
+    ModalGpu("A100 80GB", "A100-80GB", assumed(0.000747, _MP),
+             assumed(80, f"'80 GB of RAM' ({MODAL_GPU_URL})"), "NVIDIA A100-SXM4-80GB"),
+    ModalGpu("H100", "H100", assumed(0.001192, _MP),
+             assumed(80, f"H100 SXM 80 GB (https://www.nvidia.com/en-us/data-center/h100/; SXM per {MODAL_GPU_URL})"),
+             "NVIDIA H100 80GB HBM3"),
+    ModalGpu("H200", "H200", assumed(0.001386, _MP),
+             assumed(141, f"'a capacity of 141 GB' ({MODAL_GPU_URL})"), "NVIDIA H200"),
+    ModalGpu("B200", "B200", assumed(0.002081, _MP), None, None),  # no VRAM or TFLOPS source in this table
+]
+MODAL_STARTER_CREDIT_USD = assumed(30, f"Starter plan '$30 / month free credits' ({_MP})")
+MODAL_SCALEDOWN_SEC = assumed(60, f"scaledown_window default 60 s ({MODAL_COLD_START_URL})")
+
+
+# ---- workloads -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Workload:
+    id: str
+    title: str
+    unit: str  # what one result is
+    min_vram_gb: Figure
+    model: str | None  # Hugging Face repo id
+    model_gb: Figure | None  # download size (what is actually needed); None = no download
+    startup_sec: Figure | None  # deps + model load on a fresh pod, after the download; None = unknown
+    sec_per_result: dict[str, Figure] = field(default_factory=dict)  # GPU id -> seconds (published/measured)
+    model_include: tuple[str, ...] | None = None  # allow patterns for --include
+    notes: str = ""
+
+
+_HF_LISTING = "Hugging Face file listing (https://huggingface.co/api/models/{}?blobs=true, 2026-12-09)"
+_FLUX_DOCS = "https://huggingface.co/docs/diffusers/main/en/api/pipelines/flux"
+_WAN = "https://github.com/Wan-Video/Wan2.1 (README, assets/comp_effic.png, single GPU, --offload_model True)"
+_SA3 = "https://github.com/Stability-AI/stable-audio-3 README, Performance table"
+_SA3_INCLUDE = ("model.safetensors", "model_config.json", "t5gemma-b-b-ul2/*", "LICENSE.md", "LICENSE_GEMMA.md",
+                "NOTICE")
+
+BUILTIN: dict[str, Workload] = {w.id: w for w in [
+    Workload(
+        id="image-flux-dev-1024", title="Image: FLUX.1-dev, 1024px, bf16", unit="image",
+        min_vram_gb=assumed(40, f"bf16 without CPU offload; diffusers says ~50 GB RAM/VRAM to load every component, "
+                                f"<16 GB only with FP8 + offload ({_FLUX_DOCS})"),
+        model="black-forest-labs/FLUX.1-dev",
+        model_gb=assumed(33.75, "diffusers layout only, " + _HF_LISTING.format("black-forest-labs/FLUX.1-dev")),
+        model_include=("model_index.json", "scheduler/*", "text_encoder/*", "text_encoder_2/*", "tokenizer/*",
+                       "tokenizer_2/*", "transformer/*", "vae/*"),
+        startup_sec=None,
+        sec_per_result={"NVIDIA H100 80GB HBM3": assumed(
+            7.3, "bf16 baseline on H100, resolution/steps not stated "
+                 "(https://pytorch.org/blog/presenting-flux-fast-making-flux-go-brrr-on-h100s/)")},
+        notes="gated: needs --hf-secret. Skips the duplicate single-file flux1-dev.safetensors (23.8 GB).",
+    ),
+    Workload(
+        id="3d-hunyuan3d2", title="3D: Hunyuan3D-2, shape + texture", unit="mesh",
+        min_vram_gb=assumed(16, "shape + texture (https://github.com/Tencent-Hunyuan/Hunyuan3D-2)"),
+        model="tencent/Hunyuan3D-2",
+        model_gb=assumed(18.43, "dit-v2-0 fp16 + paint-v2-0 + delight-v2-0 (include patterns not yet verified), "
+                                + _HF_LISTING.format("tencent/Hunyuan3D-2")),
+        model_include=("hunyuan3d-dit-v2-0/config.yaml", "hunyuan3d-dit-v2-0/model.fp16.safetensors",
+                       "hunyuan3d-paint-v2-0/*", "hunyuan3d-delight-v2-0/*"),
+        startup_sec=None,
+        sec_per_result={},  # no published time: "no data" until measured (issue 10)
+        notes="no published seconds per mesh - record one with `moni-pod timing add`.",
+    ),
+    Workload(
+        id="video-wan21-i2v-14b-720p", title="Video: Wan2.1 I2V 14B, 720p, 5 s clip", unit="clip",
+        min_vram_gb=assumed(80, f"peak 76.7 GB on one GPU with offload ({_WAN})"),
+        model="Wan-AI/Wan2.1-I2V-14B-720P",
+        model_gb=assumed(82.27, "whole repo, " + _HF_LISTING.format("Wan-AI/Wan2.1-I2V-14B-720P")),
+        startup_sec=None,
+        sec_per_result={
+            "NVIDIA A100-SXM4-80GB": assumed(2715.5, _WAN),
+            "NVIDIA H100 80GB HBM3": assumed(1491.6, _WAN),
+        },
+        notes="published times are for 40 steps with model offload on one GPU.",
+    ),
+    # Issue 9 (audio). No published seconds per track/clip and no VRAM figure for these exact models: the VRAM
+    # values are placeholders (tagged assumed, source says so) until the dogfood session measures them.
+    Workload(
+        id="music-musicgen-large", title="Music: MusicGen large (3.3B), ~30 s track, transformers", unit="track",
+        min_vram_gb=assumed(16, "audiocraft docs: 'We recommend 16GB of memory' (all MusicGen sizes, not stated for "
+                                "large; https://github.com/facebookresearch/audiocraft/blob/main/docs/MUSICGEN.md) - "
+                                + PLACEHOLDER_ISSUE9),
+        model="facebook/musicgen-large",
+        model_gb=assumed(13.72, "transformers layout (pytorch_model-*.bin, json, spiece.model) of 20.47 GB; skips the "
+                                "audiocraft state_dict.bin + compression_state_dict.bin, "
+                                + _HF_LISTING.format("facebook/musicgen-large")),
+        model_include=("*.json", "pytorch_model-*.bin", "spiece.model"),
+        startup_sec=None,
+        sec_per_result={},  # no published time: "no data" until measured (issue 9)
+        notes="not gated. No published seconds per track - record one with `moni-pod timing add|import`.",
+    ),
+    Workload(
+        id="sfx-stable-audio-open", title="Sound effect: Stable Audio Open 1.0, <=10 s clip, diffusers",
+        unit="clip",
+        min_vram_gb=assumed(16, "no published VRAM figure; 3x the 5.3 GB fp32 weights, rounded - "
+                                + PLACEHOLDER_ISSUE9),
+        model="stabilityai/stable-audio-open-1.0",
+        model_gb=assumed(5.30, "diffusers layout (model_index.json, transformer, vae, text_encoder, tokenizer, "
+                               "projection_model, scheduler) of 15.68 GB; skips model.ckpt, model.safetensors, "
+                               "vae_model.ckpt and the attribution CSVs, "
+                               + _HF_LISTING.format("stabilityai/stable-audio-open-1.0")),
+        model_include=("model_index.json", "projection_model/*", "scheduler/*", "text_encoder/*", "tokenizer/*",
+                       "transformer/*", "vae/*"),
+        startup_sec=None,
+        sec_per_result={},  # no published time: "no data" until measured (issue 9)
+        notes="gated (accept the licence on Hugging Face): needs --hf-secret. For stable-audio-tools instead of "
+              "diffusers, include model.safetensors,model_config.json (4.85 GB).",
+    ),
+    # Issue 9: Stable Audio 3.0 (what the issue 9 dogfood uses). Peak VRAM and seconds per clip are the official
+    # README's H200 figures; the README does not say how the times were measured (steps, warm/cold, what is timed).
+    *[Workload(
+        id=wid, title=title, unit=unit,
+        min_vram_gb=assumed(vram, f"peak allocated VRAM {vram:g} GB for {size} at {dur} s, H200, unchunked decode "
+                                  f"({_SA3}, checked 2026-12-09)"),
+        model=repo,
+        model_gb=assumed(gb, "model + T5Gemma encoder + licence files, " + _HF_LISTING.format(repo)),
+        model_include=_SA3_INCLUDE,
+        startup_sec=None,
+        sec_per_result={"NVIDIA H200": assumed(sec, f"{sec:g} s for {size} at {dur} s of audio on H200 (no TensorRT; "
+                                                    f"steps and timing method not stated) ({_SA3}, checked 2026-12-09)")},
+        notes=f"gated (auto-approved after accepting the licence on Hugging Face): needs --hf-secret. Runs with the "
+              f"official stable-audio-3 library ({_SA3}), not diffusers. 44.1 kHz stereo. {extra}".rstrip(),
+    ) for wid, title, unit, repo, gb, size, dur, vram, sec, extra in [
+        ("sfx-stable-audio-3-small", "Sound effect: Stable Audio 3.0 small SFX, ~7 s clip", "clip",
+         "stabilityai/stable-audio-3-small-sfx", 3.49, "small", 30, 1.89, 0.46,
+         "Published figures are for 30 s (the nearest row above a 7 s default)."),
+        ("music-stable-audio-3-small", "Music: Stable Audio 3.0 small music, ~120 s track", "track",
+         "stabilityai/stable-audio-3-small-music", 3.49, "small", 120, 2.40, 0.45, ""),
+        ("music-stable-audio-3-medium", "Music: Stable Audio 3.0 medium, ~180 s track", "track",
+         "stabilityai/stable-audio-3-medium", 10.45, "medium", 380, 6.52, 1.31,
+         "Needs Flash Attention 2 (README: without it the output can be static), so an Ampere or newer GPU "
+         "(https://github.com/Dao-AILab/flash-attention). Published figures are for 380 s (the nearest row above a "
+         "180 s default)."),
+    ]],
+]}
+
+
+def _fig(v, default_source: str) -> Figure | None:
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return Figure(float(v["value"]), v.get("tag", "assumed"), v.get("source") or default_source)
+    return assumed(float(v), default_source)
+
+
+def workload_from_dict(d: dict, source: str) -> Workload:
+    """A workload from ~/.moni_pod/workloads.json. Numbers may be plain (tagged assumed, source = the file) or
+    {"value", "tag", "source"}."""
+    return Workload(
+        id=d["id"], title=d.get("title") or d["id"], unit=d.get("unit") or "result",
+        min_vram_gb=_fig(d.get("min_vram_gb", 0), source),
+        model=d.get("model"), model_gb=_fig(d.get("model_gb"), source),
+        startup_sec=_fig(d.get("startup_sec"), source),
+        sec_per_result={g: _fig(v, source) for g, v in (d.get("sec_per_result") or {}).items()},
+        model_include=tuple(d["model_include"]) if d.get("model_include") else None,
+        notes=d.get("notes", ""),
+    )
+
+
+def load_workloads(home: Path | None = None) -> dict[str, Workload]:
+    """Built-in workloads, then the user's ~/.moni_pod/workloads.json ({"workloads": [...]}) - same id replaces."""
+    out = dict(BUILTIN)
+    path = (Path(home) if home else config.home_dir()) / "workloads.json"
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for d in data.get("workloads", []):
+            w = workload_from_dict(d, f"user file {path.name}")
+            out[w.id] = w
+    return out
+
+
+# ---- seconds per result for one GPU ------------------------------------------------------
+def sec_per_result(w: Workload, gpu: str, items: list[timings_mod.Timing]) -> Figure | None:
+    """Measured (timings.json) > published for this GPU > scaled by TFLOPS from the nearest known GPU > None."""
+    m = timings_mod.sec_per_result(items, w.id, gpu)
+    if m:
+        return measured(m[0], f"median of {m[1]} run(s) in timings.json")
+    if gpu in w.sec_per_result:
+        return w.sec_per_result[gpu]
+    target = GPU_TFLOPS.get(gpu)
+    if target is None:
+        return None
+    refs: dict[str, tuple[float, str]] = {g: (f.value, f"{f.value:g} s {f.tag}") for g, f in w.sec_per_result.items()}
+    for g in {t.gpu for t in items if t.workload == w.id and t.phase == "generate"}:
+        mm = timings_mod.sec_per_result(items, w.id, g)
+        if mm:
+            refs[g] = (mm[0], f"{mm[0]:.3g} s measured")  # measured beats published as a reference
+    refs = {g: r for g, r in refs.items() if g in GPU_TFLOPS}
+    if not refs:
+        return None
+    ref = min(refs, key=lambda g: abs(GPU_TFLOPS[g].value - target.value))  # nearest class of GPU
+    sec, what = refs[ref]
+    return assumed(sec * GPU_TFLOPS[ref].value / target.value,
+                   f"scaled from {what} on {ref} by dense BF16 TFLOPS {GPU_TFLOPS[ref].value:g}/{target.value:g} "
+                   "(crude: ignores memory bandwidth and offload)")
+
+
+def startup(w: Workload, items: list[timings_mod.Timing]) -> Figure | None:
+    m = timings_mod.startup_sec(items, w.id)
+    if m:
+        return measured(m[0], f"median of {m[1]} startup(s) in timings.json")
+    return w.startup_sec

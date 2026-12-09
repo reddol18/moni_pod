@@ -35,9 +35,13 @@ SYNC_HTTP_TIMEOUT_SEC = 8.0
 SYNC_LOG_READ_SEC = 3.0
 
 
+TOOLS_CONTEXT = ("Which GPU is cheapest per image/clip/track (cost per result, not per hour): Skill "
+                 "'moni-pod:gpu-estimate'. Record measured generate/startup/download times: Skill 'moni-pod:gpu-timing'. "
+                 "Model download progress on a pod: `moni-pod prefetch-status --pod <id>`. All read-only.")
 LOOKUP_CONTEXT = ("moni_pod is installed. For RunPod GPU stock, prices or which GPU to pick, invoke the Skill "
-                  "'moni-pod:gpu-list' (read-only, no approval). Start/stop/extend pods only through the user's "
-                  "/moni-pod:gpu-start, /moni-pod:gpu-stop, /moni-pod:gpu-extend. Never read or use the RunPod API key.")
+                  "'moni-pod:gpu-list' (read-only, no approval). " + TOOLS_CONTEXT + " Start/stop/extend pods only "
+                  "through the user's /moni-pod:gpu-start, /moni-pod:gpu-stop, /moni-pod:gpu-extend. Never read or use "
+                  "the RunPod API key or the Modal token file.")
 
 def ssh_hint() -> str:
     """Issue 1: without a supported way to get a pod's SSH address, an agent reads the key and calls the API."""
@@ -160,7 +164,7 @@ def session_start(event: dict, now: datetime | None = None, settings: Settings |
                                          "start pods yourself; point the user to /moni-pod:gpu-status, "
                                          "/moni-pod:gpu-stop or /moni-pod:gpu-extend. For GPU, price or "
                                          "stock lookups use /moni-pod:gpu-list, never the API key. "
-                                         + ssh_hint()}}
+                                         + TOOLS_CONTEXT + " " + ssh_hint()}}
 
 
 def desktop_notify(title: str, body: str, run=subprocess.run, timeout: float = 4.0) -> bool:

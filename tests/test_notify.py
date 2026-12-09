@@ -44,6 +44,18 @@ def test_session_start_message_for_user_and_claude():
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart" and "Never stop, delete or start" in ctx
     assert notify.ssh_hint() in ctx and "moni-pod status --json" in ctx  # issue 1
+    assert notify.TOOLS_CONTEXT in ctx
+
+
+def test_session_start_points_to_estimate_timing_and_prefetch():
+    for kw in ({}, {"seed": True}):
+        if kw:
+            seed()
+        ctx = notify.session_start({}, now=NOW, settings=Settings())["hookSpecificOutput"]["additionalContext"]
+        for s in ("moni-pod:gpu-estimate", "moni-pod:gpu-timing", "moni-pod prefetch-status --pod <id>",
+                  "cost per result"):
+            assert s in ctx, (kw, s)
+    assert len(notify.LOOKUP_CONTEXT) < 800  # stays short
 
 
 def test_session_start_quiet_for_user_when_nothing_bills():

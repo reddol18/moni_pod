@@ -7,7 +7,11 @@ argument-hint: "[min VRAM GB] [GPU count] [all]"
 Read-only GPU catalog for choosing a pod. Request: $ARGUMENTS
 
 Run `uv run --quiet --project "${CLAUDE_PLUGIN_ROOT}" moni-pod list` with, as the request asks:
-`--min-vram <GB>`, `--count <GPUs per pod>`, `--all` (include GPUs with no stock), `--json`.
+`--min-vram <GB>`, `--count <GPUs per pod>`, `--all` (include GPUs with no stock), `--json`,
+`--backend runpod|modal|all` (default runpod). `--backend modal` prints a **static** Modal price table ($/s, $/h,
+VRAM where known, hours Modal's Starter "$30 / month free credits" cover) from modal.com/pricing with its check
+date: no stock, no Modal account, nothing read from Modal, and Modal is not startable from moni-pod yet. Say that
+when you show it.
 
 Show the table to the user. Point out the cheapest in-stock options that fit the request, and that stock is a
 level, not a reservation (LOW can still fail when the pod is created). To start one, the user types

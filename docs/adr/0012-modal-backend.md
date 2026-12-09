@@ -1,0 +1,304 @@
+# ADR-0012 — Modal as a second GPU backend (planning)
+
+- Status: **accepted (user decisions 2026-12-09); stage 0-1 to implement next** — see "User decisions", which
+  override the proposal text below where they differ (notably Q4: `ask`, not deny)
+- Trigger: https://github.com/reddol18/moni_pod/issues/4 ("Proposal: support Modal as a GPU backend")
+- Related: https://github.com/reddol18/moni_pod/issues/7 (cost per result; per-second serverless vs warm-pod idle cost)
+- Sources (read 2026-12-09): https://modal.com/docs/guide/billing, https://modal.com/pricing,
+  https://modal.com/docs/guide/cold-start, https://modal.com/docs/guide/timeouts, https://modal.com/docs/guide/sandbox.
+  Anything not on those pages is marked **unverified** below.
+
+## User decisions (2026-12-09)
+
+1. **Direction**: same commands + a backend layer (`--backend modal`), as recommended (Q3).
+2. **Scope**: start with stage 0 (read-only prices / Modal column in `estimate`, no account). Stage 1 (lock) is
+   implemented together with it, in the form of decision 6.
+3. **Plan**: unknown — the user has no Modal account and has never used Modal. Design for **Starter**: no billing
+   report API, estimates only (Q2). Revisit when an account exists. Anything that needs a Modal token (stage 2+)
+   waits for an account **and** the user's go.
+4. **Budget** (open items 4/5): Modal runs count against the **same** moni-pod session budget
+   (`session_budget_usd`, default $2) and the **same** TTL cap (8 h) as RunPod.
+5. **Modal-side budget**: when an account is created, the Modal workspace spend budget should match these settings.
+   moni-pod recommends this (README, `list --backend modal` note); it does not enforce or read it.
+6. **Agent-run Modal is not hard-denied; it is always confirmed by the user, every time, including when a subagent
+   runs it.** Covered commands: `modal run`, `modal deploy`, `modal serve`, `modal shell`, `modal launch` (if it
+   exists), `python -m modal ...` with those verbs, and inline `python -c` / here-strings containing
+   `Sandbox.create`, `.remote(`, `.map(`, `.spawn(` together with `import modal`. Design:
+   - The PreToolUse hook (Bash/PowerShell) returns **`ask`** — Claude Code's own permission prompt, which the agent
+     cannot answer. ADR-0002 (M4) showed `ask` reaches the prompt in every permission mode, including
+     `bypassPermissions` and `auto`; the hooks docs say the same for auto mode: "a PreToolUse hook's `"ask"`
+     normally sends the tool call to the permission prompt, and the classifier doesn't decide it"
+     (https://code.claude.com/docs/en/hooks).
+   - `permissionDecisionReason` (shown in the prompt, labelled `[plugin:moni-pod]`) states: the command; that
+     **moni-pod cannot enforce a timeout/TTL on agent-written Modal code** (the limit is whatever the code sets,
+     max 24 h per M6/M7); and the **session budget left** (`session_budget_usd` minus this session's committed spend
+     from the ledger), computed by the hook, not taken from Claude's text.
+   - No approval token is required or consumed; the prompt is the confirmation. **Recommendation: do not also
+     require a `/moni-pod:...` command token.** The user's requirement is "always confirmed", which the prompt meets
+     on every call; a token would make the user type a command before every agent run (and subagents cannot mint
+     one), adding friction without adding a second human-only key beyond the prompt itself. Revisit if `ask` turns
+     out not to reach the user from some agent type (see open items).
+   - Each approved call is written to the ledger as an "agent-run Modal, cost not metered" entry, so `status` and
+     the session-start message show that unmetered Modal work happened in this session.
+   - In a `-p` run with no one to answer, the docs say Claude Code denies the call and Claude reads the reason
+     ("When Claude Code denies the call in a `-p` run where no one can answer that prompt, Claude reads the reason in
+     the tool result instead", https://code.claude.com/docs/en/hooks) — i.e. it fails closed.
+   - **Subagents** — the hooks docs state: "Hooks from settings files, managed policy settings, and plugins also run
+     inside subagents. When a subagent calls a tool, tool events such as `PreToolUse` and `PostToolUse` fire the same
+     configured hooks as in the main conversation, and the input carries the `agent_id` and `agent_type` common input
+     fields that identify the subagent." (https://code.claude.com/docs/en/hooks, read 2026-12-09). So the plugin's
+     PreToolUse hook fires for subagent tool calls. **Not stated** in the docs: how an `ask` raised inside a subagent
+     (especially a background subagent) is shown to the user, and what happens if nobody answers — **unverified**;
+     test idea in open items. The reason text should include `agent_type` when present, so the user sees which agent
+     asked.
+   - Limit kept: `python my_job.py` where the file imports modal is **not seen** by text matching. The Modal-side
+     workspace budget (decision 5) and Modal's own timeouts are the backstop.
+   - Still **denied** (unchanged from Q4): `modal volume rm` / `delete` (results protection) and writes to the Modal
+     token file. Still allowed without prompt: read-only and spend-reducing calls (`modal app list/stop/logs`,
+     `modal volume get/ls`, `modal billing report`).
+
+## Context
+
+User feedback (2026-11-19): for GPU tests that do not need network isolation, Modal (serverless, monthly free
+credit) is also worth using. moni-pod today is built around one RunPod object, the **pod**: it is created once,
+runs until stopped, and keeps billing while it is on. Every guarantee (PLAN §2, ADR-0002/0003/0004/0009) assumes
+that object.
+
+Modal has no pod. Work runs as:
+
+- **Functions** (`@app.function(gpu=...)`, called with `.remote()` / `.map()` / `.spawn()`, or started with
+  `modal run` / `modal deploy` / `modal serve`). A container starts per call (or is reused while warm) and scales
+  down after `scaledown_window`.
+- **Sandboxes** (`modal.Sandbox.create(...)`): one container you start, `exec` into and terminate. This is the
+  closest thing Modal has to a pod.
+
+Facts used in this ADR (verified on the source pages above):
+
+| # | Fact | Source |
+|---|---|---|
+| M1 | Billing is per second, "no minimum usage-time increments" | https://modal.com/docs/guide/billing |
+| M2 | GPU $/s: A10 0.000275 (~$0.99/h), L4 0.000206 (~$0.74/h), L40S 0.000553 (~$1.99/h), A100 40GB 0.000608 (~$2.19/h), A100 80GB 0.000747 (~$2.69/h), H100 SXM5 0.001192 (~$4.29/h), H200 0.001386, B200 0.002081 | https://modal.com/pricing |
+| M3 | Plans: Starter "$30 / month free credits"; Team "$250 + compute", "$100 / month free credits" | https://modal.com/pricing |
+| M4 | "Containers boot in about one second", but global-scope code / `@modal.enter` (e.g. model load) can take seconds to minutes | https://modal.com/docs/guide/cold-start |
+| M5 | `scaledown_window` "defaults to 60 seconds and can be set anywhere between two seconds and sixty minutes" | https://modal.com/docs/guide/cold-start |
+| M6 | Function timeout: default 300 s, range 1 s to 24 h | https://modal.com/docs/guide/timeouts |
+| M7 | Sandboxes: default max lifetime 5 min, `timeout` up to 24 h, `idle_timeout` supported; "billed on the greater of the resources you requested or the resources actually used" | https://modal.com/docs/guide/sandbox |
+| M8 | Billing reports API (`modal.billing.workspace_billing_report`, CLI `modal billing report`) only on Team and Enterprise; amounts are **before credits** | https://modal.com/docs/guide/billing |
+| M9 | "Modal supports both Workspace-level and Environment-level spend budgets"; workspace budget on Starter and Team, environment budgets Team and up | https://modal.com/docs/guide/billing |
+| M10 | `modal shell` billing is **not documented** (unverified) | — |
+
+RunPod SECURE prices for comparison (`moni-pod list`, 2026-12-03): A40 $0.59/h, RTX A6000 $0.69/h, L4 $0.69/h,
+L40S $1.09/h, A100-SXM4-80GB $2.19/h, H100 PCIe $2.89/h, H100 80GB HBM3 $4.39/h.
+
+## Question 1 — which guarantees carry over
+
+| moni-pod guarantee | Carries over? | How, for Modal | What Modal offers natively |
+|---|---|---|---|
+| **User-minted single-use approval token + native `ask` prompt** (ADR-0002) | **Yes, unchanged**, but only for paths that go through `moni-pod` CLI | `UserPromptExpansion` mints the token on a user-typed command; PreToolUse `ask` on `moni-pod start --backend modal ...`. The quote in the prompt is computed from M2 × requested max time. | Nothing equivalent. Modal has no per-run approval. |
+| **TTL self-stop inside the pod** (ADR-0003/0004) | **Replaced by a native, server-side limit — stronger than ours.** | moni-pod sets the limit itself when it creates the run: Sandbox `timeout = TTL` (cap 8 h, below Modal's 24 h, M7) and an `idle_timeout`; for a function run through moni-pod, `timeout` (M6). No watchdog script, no `pkill` risk (issue 6), works when this PC is off. | Function `timeout` (default 300 s, max 24 h), Sandbox `timeout` / `idle_timeout`, `scaledown_window` (2 s–60 min). **Gap:** for code the agent writes and runs itself (`modal run`, `.remote()`), the timeout is whatever is in that code; moni-pod cannot enforce its cap there. |
+| **Session budget + ledger** (PLAN §7, ADR-0004) | **Partly.** | Ledger records backend `modal`, sandbox/app id, GPU, $/s at start, requested timeout, start/end. Quote = $/s × timeout (× max containers for functions). Budget check as today. Spend so far = estimate only (see Q2). | **Workspace spend budget** (Starter and Team, M9) and environment budgets (Team+). These are account-side and survive everything moni-pod cannot see; recommend the user sets one (Q3). What Modal does when the budget is hit is **unverified** — open item. |
+| **PreToolUse lock hook** (ADR-0002) | **Yes, extended, and weaker.** | New deny patterns (Q4). On RunPod the spend starts from a few well-known calls; on Modal **any Python that imports `modal` can spend**, so text matching covers far less. | None on the agent side. |
+| **Never auto-delete unretrieved results** (PLAN §2.4) | **Does not carry over by itself — the timeout itself deletes.** When a Sandbox or function container ends (timeout, idle, scale-down), its filesystem is gone. There is no "stopped but disk kept" state. | moni-pod's own runs mount a Modal Volume for outputs by default and the quote says "files outside /<volume> are lost at TTL". moni-pod never deletes Volumes; the lock denies volume delete (Q4). | Modal Volumes persist across containers. Volume storage pricing was **not verified** — open item. |
+| **"Stopped is not free"** (PLAN §2.5) | **Carries over, different items.** A finished sandbox costs nothing. What still bills: warm containers during `scaledown_window` (up to 60 min, M5), deployed apps kept warm (`min_containers`, **unverified name/behaviour, check docs**), and Volume storage (**unverified**). | `status` lists, per backend, "still billing without doing work": deployed apps and their warm settings, live sandboxes. Needs a Modal token (read-only). | `modal app list` / `modal app stop` (stop is allowed, it only reduces spend). |
+
+Summary: the two-key gate and the ledger carry over as is; the in-pod TTL is replaced by Modal's server-side
+timeouts (better); "never delete results" turns into "outputs must go to a Volume"; the lock covers much less.
+
+## Question 2 — how cost and spend are read
+
+1. **Prices**: Modal publishes prices on https://modal.com/pricing. Whether there is a price API is **unverified**.
+   Proposed: a static table in the code with the source URL and date, tagged `assumed` (same tagging as issue #7),
+   shown with its date in `list`. GPU only: Modal also bills CPU and memory per second as separate items, which this
+   table leaves out — the quote says so.
+2. **Spend estimate**: $/s × seconds (M1). For sandboxes, use the requested resources (M7: billed on the greater of
+   requested and used). For functions add one `scaledown_window` per idle-gap (the warm tail bills, M5).
+3. **Actual spend**:
+   - Team/Enterprise: `modal billing report` / `workspace_billing_report` (M8). Shown as "billed, before credits".
+     How soon a run shows up there is **unverified** (RunPod's billing posts hours late).
+   - Starter: **no billing API** (M8). moni-pod shows its own estimate only, labelled `estimate (Modal billing not
+     readable on Starter)`, and points to the Modal dashboard.
+4. **Free credit**: moni-pod cannot read the remaining credit on any plan (reports are before credits, M8).
+   Show it as text from M3 ("Starter: $30/month free credit, per modal.com/pricing") plus a user setting
+   `modal.monthly_credit_usd` against which moni-pod subtracts **its own** estimates for this month, labelled as an
+   estimate that excludes runs moni-pod did not see. Example, GPU only (M2): $30 ≈ 40 h of L4, ≈ 15 h of L40S,
+   ≈ 7 h of H100.
+
+## Question 3 — scope
+
+**Recommendation: one backend layer behind the same commands (`--backend modal`), introduced read-only first.**
+
+Reasons:
+- The user-facing guarantees (two-key gate, quote, budget, ledger, status, session-start warnings) are the product;
+  duplicating them in separate `/modal-*` commands doubles the gate surface that ADR-0002/0008 had to verify.
+- `list` / `estimate` (issue #7) are more useful when RunPod and Modal appear in one table.
+- A Modal **Sandbox** maps to `start` / `status` / `stop` well enough (create with timeout, see it, terminate).
+- What does *not* map — arbitrary `modal run` / `modal deploy` of the user's own app — stays **out of the gated
+  commands** in v1: it is locked (Q4), not wrapped. Wrapping it would give a quote moni-pod cannot enforce.
+
+Separate commands (rejected for now): clearer that the model differs, but duplicates the gate, the ledger views
+and the permissions work, and splits the cost comparison.
+
+Phases (each needs user approval to start):
+
+| Phase | What | Modal account/token? | Real spend? |
+|---|---|---|---|
+| 0 | `moni-pod list --backend modal` and the Modal column in `estimate` (#7): static price table (M2), per-result cost formula, free-credit hours. Read-only, mock tests. | **No** | No |
+| 1 | Lock patterns for Modal (Q4), mock tests + headless deny check like ADR-0002 M4. | No (deny happens before Modal is called) | No |
+| 2 | `status` reads live sandboxes / deployed apps; billing report if the plan allows. Modal token handled like the RunPod key (`.env`, never printed). | **Yes** (token) | No (read-only) |
+| 3 | Gated `start/stop --backend modal` as Sandbox with timeout = TTL, idle_timeout, output Volume. One live check. | Yes | **Yes — user approval each time** (GPU, max time, quote shown first, e.g. L4 for 10 min ≈ $0.12 GPU only) |
+
+**Minimal first step: phase 0.** It needs no account, cannot spend, and directly feeds issue #7.
+
+### Relation to issue #7
+
+Per-second billing changes the interactive-mode trade-off in #7. With p = $/h:
+
+- Warm pod: cost = p_pod × wall time of the session (idle gaps included).
+- Modal function: cost per result ≈ p_modal × (cold start + model load + generation + scaledown tail) (M1, M4, M5).
+  Cold start + model load are workload measurements (`measured`/`assumed` in #7), not Modal constants.
+
+Ignoring cold start, Modal is cheaper when the GPU is busy for less than p_pod / p_modal of the session's wall time:
+
+| GPU | RunPod SECURE | Modal | Break-even busy share |
+|---|---|---|---|
+| L4 | $0.69/h | ~$0.74/h | ~93 % |
+| L40S | $1.09/h | ~$1.99/h | ~55 % |
+| A100 80GB | $2.19/h | ~$2.69/h | ~81 % |
+| H100 (PCIe on RunPod / SXM5 on Modal) | $2.89/h | ~$4.29/h | ~67 % |
+| H100 (80GB HBM3 on RunPod / SXM5 on Modal) | $4.39/h | ~$4.29/h | Modal cheaper per hour |
+
+So for the "look at a result, then take the next step" loop in #7, Modal often wins despite a higher hourly price,
+unless model load is long and repeated on every cold start. `estimate` should print this break-even next to the
+pod idle cost. The numbers above are list prices only; they are not measurements.
+
+## Question 4 — what the lock must newly block
+
+> **Superseded in part by user decision 6:** the spending commands below get **`ask`** (always confirmed), not
+> deny. Volume delete and token-file writes stay denied.
+
+Proposed (before the decision): deny (PreToolUse on Bash/PowerShell), with the reason naming the gate command, as in ADR-0002:
+
+- `modal run`, `modal deploy`, `modal serve` — start containers that bill.
+- `modal shell` — starts a container; billing not documented (M10), treat as spending.
+- `modal launch ...` (e.g. Jupyter/VS Code) — **unverified** that it exists in the current CLI; check `modal --help`.
+- `python -m modal ...` with the verbs above.
+- `python -c` / here-strings whose text contains `modal.Sandbox.create`, `.remote(`, `.map(`, `.spawn(` together
+  with `import modal`.
+- `modal volume rm` / `modal volume delete` (and similar) — protects unretrieved results (PLAN §2.4).
+- Write/Edit to the Modal token file (location to verify) — same reason as `~/.moni_pod/tokens.json`.
+- Allowed: `modal app list`, `modal app stop`, `modal app logs`, `modal volume get/ls`, `modal billing report` —
+  read-only or spend-reducing.
+- A Modal MCP server, if one exists, is **unverified**; if found, its mutating tools get a matcher like F1 in ADR-0002.
+
+Hook `if` filter: add `*modal*` to the Bash/PowerShell filter (ADR-0002 performance decision). Cost: every shell
+command containing "modal" (also unrelated ones, e.g. a frontend "modal dialog" grep) pays the ~359 ms hook start.
+
+Limits of text matching (README "guard limits", stronger here than for RunPod):
+- **`python my_job.py` where the file does `import modal` and calls `.remote()` is invisible to the hook.** On
+  RunPod the agent rarely writes SDK code to create a pod; on Modal writing such code *is* the normal way to use it.
+  So the lock catches the CLI paths only.
+- Options considered for that gap: deny Write/Edit of files containing `@app.function(gpu=` or `Sandbox.create`
+  (fragile, blocks legitimate editing, and is the hook judging code — against PLAN §2.2); or deny every
+  `python <file>` when the file imports modal (the hook would have to read files; slow and easy to bypass).
+  Neither is proposed.
+- Therefore the real backstops for Modal are account-side: the **workspace spend budget** (M9) and the native
+  function/sandbox timeouts (M6, M7). Phase 1 documents this and asks the user to set a budget.
+
+## Decision (proposed)
+
+> Accepted with changes — see "User decisions" at the top. Item 3's "locked, not wrapped" became "always confirmed
+> with `ask`, not wrapped"; budget and TTL cap are shared with RunPod; design for Starter.
+
+1. Add Modal as a backend behind the existing commands (`--backend modal`), not as separate commands.
+2. Start with phase 0 (read-only list / estimate, static dated price table, no account); phases 1–3 each need a
+   separate go-ahead; phase 3 spends money and needs approval per run.
+3. moni-pod's Modal "pod" is a **Sandbox** with `timeout` = TTL (cap 8 h) and `idle_timeout`, outputs on a Volume.
+   Arbitrary `modal run` / `deploy` / `serve` / `shell` are **locked, not wrapped**.
+4. Spend: estimates from M2; billing report only on Team/Enterprise, shown as "before credits"; free credit shown as
+   text plus a user-set monthly figure tracked against moni-pod's own estimates.
+5. README states that on Modal the lock covers CLI paths only and that the workspace spend budget is the backstop.
+
+## Alternatives
+
+- **Separate `/modal-*` commands** — clearer separation, but duplicates the gate and splits cost comparison (Q3).
+- **Wrap `modal run` in the gate** (token + `ask` before the agent's own `modal run`) — the quote would rest on a
+  timeout in code moni-pod does not control; the prompt would show a number it cannot enforce. Possible later if
+  the user wants it, with the quote marked "unenforced".
+- **Use RunPod serverless instead of Modal** — also per-second, same account and key; ADR-0002 notes serverless
+  endpoints are not locked today. Not what issue #4 asks; can be compared in #7's table later.
+- **Do nothing; rely on Modal's workspace budget only** — no ledger, no comparison, no gate. Simplest; loses the
+  "you agreed to this run" property.
+
+## Consequences
+
+- New backend layer in code (price source, quote, ledger fields, status), tests with a mocked Modal client.
+- A second secret (Modal token) from phase 2 on, under CLAUDE.md rule 3.
+- The guarantee on Modal is weaker than on RunPod for agent-written code; README must say so plainly.
+- Hook filter gets broader (`*modal*`), with some latency on unrelated commands.
+
+## Result (stage 0-1, 2026-12-09)
+
+Built (no Modal account, nothing sent to Modal, no spend):
+
+- **Stage 0.** `assumptions.MODAL_GPUS`: the M2 prices as assumed Figures (source modal.com/pricing, checked
+  2026-12-09); VRAM only where a source states it (modal.com/docs/guide/gpu: L40S 48, A100-40GB/80GB, H200 141; A10 =
+  "up to 96 GB" / 4; L4 and H100 from NVIDIA pages; B200 unknown). Speed: Modal GPU → existing TFLOPS entry (A100 →
+  A100, H100 → H100 SXM, L40S, L4, H200); A10 and B200 → "no data". Starter credit $30 and `scaledown_window` 60 s
+  as assumed Figures.
+  - `moni-pod list --backend modal|all`: static table ($/s, $/h, VRAM, hours $30 covers), labelled static/assumed,
+    no stock, no RunPod key needed for `modal`.
+  - `moni-pod estimate --backend runpod|modal|all`: Modal rows billed per second for download + startup + N results +
+    one `scaledown_window` (no idle cost), marked "not startable from moni-pod yet (stage 2+)". When `--budget` is not
+    given, Modal rows over `session_budget_usd` are excluded (decision 4). RunPod rows are unchanged (their start gate
+    checks the session budget at quote time). *Since 0.2.0 RunPod rows use the same session budget (ADR-0011 note).* Interactive mode on a Modal pick shows the scaledown tail instead of
+    keep-warm cost; the network-volume comparison uses RunPod rows only.
+- **Stage 1.** `lock.py`: `modal run|deploy|serve|shell|launch` (also `python -m modal`, `uv run modal`, `modal.exe`)
+  and inline Python with `import modal`/`from modal` plus `Sandbox.create` / `.remote(` / `.map(` / `.spawn(` →
+  `ask`, reason = the command + "moni-pod cannot enforce a timeout/TTL on agent-written Modal code; Modal runs count
+  against the same session budget" + session budget left (ledger) + the subagent's `agent_type` when present.
+  `modal volume rm|delete` and `modal token new|set` / shell writes to `~/.modal.toml` / Write|Edit of it → deny.
+  `modal app list|stop|logs`, `modal billing report`, `modal volume ls|get`, `modal --help` → no output.
+  A spending `moni-pod` call and Modal in one command: a deny wins; otherwise one `ask` naming both.
+- **Hook filter** (`hooks/hooks.json`): no `*modal*` catch-all. Narrow `if` filters per shell: `*modal run*`,
+  `*modal deploy*`, `*modal serve*`, `*modal shell*`, `*modal launch*`, `*modal volume*`, `*modal token*`,
+  `*import modal*`, `*from modal*`, `*.modal.toml*`, `*modal.exe *`; plus `Write|Edit(~/.modal.toml)`. "modal dialog"
+  greps and `modal app list` do not start the hook. Observed during development: the installed plugin's hook denied
+  one of the developer's own PowerShell calls that mentioned the token file with a write — the filter reaches the hook.
+- Tests: `tests/test_lock.py` (ask for 14 command shapes × Bash/PowerShell, budget-left text and its omission,
+  subagent event with `agent_id`/`agent_type`, no carry-over between calls, deny cases, allow cases incl.
+  `python my_job.py` as the documented gap, combined command, hooks.json filter coverage via fnmatch);
+  `tests/test_estimate.py` (table sources, per-second hand values, session budget, `all` table, interactive, `list`
+  without a key). Full suite 391 passed.
+- Not done: the headless subagent `ask` test below (needs a `claude -p` run); a ledger entry per approved Modal call
+  (needs a PostToolUse hook — PreToolUse cannot see the answer); whether `if` patterns with `*` match across the
+  newlines of a here-string.
+- *Note 2026-12-09 (0.2.0): reading `~/.modal.toml` is now denied too ("never read secrets", same as the RunPod key):
+  any shell command naming the file except a bare existence check as the whole command (`Test-Path ~/.modal.toml`,
+  `test -f`, `[ -e … ]`), and the Read tool (new `Read` matcher with `if: Read(~/.modal.toml)`; Grep events with that
+  path are denied by `lock.py` too, but no hook filter routes Grep yet). Whether `Read(~/.modal.toml)` matches the
+  Windows absolute path in a live session is not verified (same as the existing `Write|Edit(~/.modal.toml)` filters).*
+
+## Open items (user decisions and checks)
+
+User decisions: all six were decided on 2026-12-09 (see "User decisions" at the top). Still pending: Modal plan,
+once an account exists.
+
+Tests to add with stage 1 (no Modal account, no spend):
+- **Subagent `ask` test (headless, like ADR-0002 M4)**: with the plugin loaded and a `--permission-prompt-tool`
+  recorder, have (a) a foreground subagent and (b) a background subagent run `modal run x.py` (no Modal installed is
+  fine — the hook fires before execution). Check that the hook input has `agent_id`/`agent_type`, that the prompt is
+  raised for each call, and that an unanswered prompt ends in denial, not execution. Repeat in `bypassPermissions`
+  and `auto`. Also check that two calls in a row raise two prompts (no "allow for session" carry-over from `ask`).
+  *2026-12-09: not run - left for a manual check. User instruction: no Anthropic API use (no `claude -p`, no SDK);
+  this and the discoverability check (does an agent pick `gpu-estimate` / `gpu-timing` over the key or the RunPod
+  MCP) will be done later from an interactive Claude Code session, e.g. with subagents, after the plugin is updated.
+  Also check there that `Read(~/.modal.toml)` reaches the hook.*
+- Unit tests for the matcher: covered commands → `ask` with the three reason parts; `modal app stop` → no prompt;
+  `modal volume rm` → deny; `python my_job.py` → not matched (documented limit).
+
+Checks before the matching phase (no spend):
+- What Modal does when a workspace budget is reached (stop running apps? block new ones?).
+- Price API existence; CPU/memory per-second prices; Volume storage pricing.
+- `modal shell` billing (M10); whether `modal launch` exists; Modal token file location; any Modal MCP server.
+- `min_containers` / keep-warm parameter name and how it bills.
+- Delay before a run appears in the billing report (Team).

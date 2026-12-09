@@ -80,7 +80,42 @@ def _spec(args: argparse.Namespace) -> start_mod.Spec:
         template=args.template, image=args.image, hours=args.hours, budget_usd=args.budget,
         disk_gb=args.disk, volume_gb=args.volume, name=args.name,
         ttl_methods=args.ttl_methods.split(",") if args.ttl_methods else None,
-        ssh_pubkey=None if args.no_local_ssh_key else (start_mod.find_local_pubkey() or (None, None))[1])
+        ssh_pubkey=None if args.no_local_ssh_key else (start_mod.find_local_pubkey() or (None, None))[1],
+        model=_models_arg(args.model),
+        model_include=[p.strip() for p in args.include.split(",") if p.strip()] if args.include else None,
+        hf_secret=args.hf_secret)
+
+
+def _models_arg(value):
+    """`--model` is repeatable and takes comma lists (issue 12); one repo stays a plain string (0.2.0 shape)."""
+    from . import prefetch
+    repos = prefetch.split_models(value)
+    if not repos:
+        return None
+    return repos[0] if len(repos) == 1 else repos
+
+
+def _render_prefetch(pf: dict) -> list[str]:
+    tag = "M" if pf.get("speed_tag") == "measured" else "A"
+    inc = ",".join(pf.get("include") or []) or "all files"
+    be = pf.get("break_even_sessions_per_month")
+    if pf.get("models"):  # issue 12: one line per model, then the total
+        head = [f"Models:     {len(pf['models'])}, downloaded one after another in the background at start "
+                f"(include for each: {inc})"]
+        for m in pf["models"]:
+            head.append(f"  - {m['model']} -> {m['dir']}: {m['files']} files, {m['selected_gb']:g} GB of "
+                        f"{m['repo_gb']:g} GB, ~{m['download_sec_est'] / 60:.1f} min"
+                        + (" (gated)" if m.get("gated") else ""))
+        head.append(f"Total:      {pf['files']} files, {pf['selected_gb']:g} GB of {pf['repo_gb']:g} GB in the repos")
+    else:
+        head = [f"Model:      {pf['model']} -> {pf['dir']} (downloads in the background at start; include: {inc})",
+                f"            {pf['files']} files, {pf['selected_gb']:g} GB of {pf['repo_gb']:g} GB in the repo"]
+    return head + [
+        f"Download:   ~{pf['download_sec_est'] / 60:.1f} min at {pf['speed_gb_per_sec']:g} GB/s ({tag}), "
+        f"billed ~${pf['download_usd_est']:.3f} at this pod's rate, every session",
+        f"vs volume:  a network volume holding it costs ${pf['network_volume_month_usd']:.2f}/month (A, even with no "
+        f"pod); re-downloading is cheaper below {be if be is not None else '?'} sessions/month",
+    ]
 
 
 def _render_quote(q: start_mod.Quote) -> str:
@@ -98,6 +133,8 @@ def _render_quote(q: start_mod.Quote) -> str:
     ]
     if q.ssh_key_source:
         lines.append(f"SSH:        your {q.ssh_key_source} is put on the pod (needed for /moni-pod:gpu-extend)")
+    if q.prefetch:
+        lines += _render_prefetch(q.prefetch)
     for w in q.warnings:
         lines.append(f"Note:       {w}")
     if q.problems:
@@ -182,6 +219,13 @@ def cmd_start(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     """Read-only catalog: so an agent never needs the API key to look up GPUs (task 0002)."""
     from . import catalog
+    backend = getattr(args, "backend", "runpod")
+    if backend == "modal":  # static table: no key, no network (ADR-0012 stage 0)
+        if args.json:
+            print(json.dumps({"backend": "modal", "static": True, "gpus": catalog.modal_rows(args.min_vram)}, indent=2))
+        else:
+            print(catalog.render_modal_list(args.min_vram, settings.load().session_budget_usd))
+        return 0
     client = _client()
     offers, checked = catalog.gpu_offers(client, args.count)
     balance = None
@@ -190,10 +234,178 @@ def cmd_list(args: argparse.Namespace) -> int:
     except (RunPodError, OSError, ValueError):
         pass
     if args.json:
-        print(json.dumps({"stock_checked": checked, "balance": balance, "gpus": [o.__dict__ for o in offers]}, indent=2))
+        out = {"stock_checked": checked, "balance": balance, "gpus": [o.__dict__ for o in offers]}
+        if backend == "all":
+            out["modal"] = {"static": True, "gpus": catalog.modal_rows(args.min_vram)}
+        print(json.dumps(out, indent=2))
         return 0
     print(catalog.render_list(offers, checked, count=args.count, min_vram=args.min_vram, show_all=args.all,
                               balance=balance))
+    if backend == "all":
+        print("\n" + catalog.render_modal_list(args.min_vram, settings.load().session_budget_usd))
+    return 0
+
+
+def cmd_estimate(args: argparse.Namespace, client=None) -> int:
+    """Read-only (issue 7): cost per result and wait time per in-stock GPU for one workload."""
+    from . import assumptions, catalog, estimate, timings
+    ws = assumptions.load_workloads()
+    if not args.workload:
+        if args.json:
+            print(json.dumps({"workloads": sorted(ws)}, indent=2))
+        else:
+            print(estimate.render_workloads(ws))
+        return 0
+    if args.workload not in ws:
+        print(f"unknown workload {args.workload!r}\n" + estimate.render_workloads(ws))
+        return 2
+    backend = getattr(args, "backend", "runpod")
+    offers, checked, dc = [], True, None
+    try:
+        if backend != "modal":  # Modal only: static table, no RunPod key or network needed
+            client = client or _client()
+            offers, checked = catalog.gpu_offers(client, 1)
+            dc = estimate.datacenter_stock(client, args.datacenter) if args.datacenter else None
+        e = estimate.build(ws[args.workload], offers, checked, count=args.count, items=timings.Timings().load(),
+                           max_wait=args.max_wait, budget=args.budget,
+                           cloud=args.cloud.upper() if args.cloud else None, mode=args.mode,
+                           sessions_per_month=args.sessions_per_month, dc_stock=dc, datacenter=args.datacenter,
+                           backend=backend, session_budget=settings.load().session_budget_usd)
+    except (estimate.EstimateError, RunPodError) as err:
+        print(f"ESTIMATE FAILED: {err}")
+        return 2
+    print(json.dumps(e.to_dict(), indent=2) if args.json else estimate.render(e))
+    return 0
+
+
+def _unknown_workloads(ids: set[str], strict: bool, verb: str) -> bool:
+    """Warn (or with --strict refuse) when a timing names a workload id that `estimate` does not know: a typo would
+    otherwise be stored under an id no estimate ever reads. Returns True when the caller must refuse."""
+    import difflib
+    from . import assumptions
+    known = assumptions.load_workloads()
+    unknown = sorted(i for i in ids if i and i not in known)
+    for wid in unknown:
+        close = difflib.get_close_matches(wid, list(known), n=3, cutoff=0.5)
+        print(f"{'NOT ' + verb if strict else 'WARNING'}: workload {wid!r} is not a known workload (built-in or "
+              f"~/.moni_pod/workloads.json)" + (f"; closest: {', '.join(close)}" if close else "")
+              + ("" if strict else ". Recorded anyway; `estimate` reads it only under this exact id."))
+    return bool(unknown) and strict
+
+
+def cmd_timing(args: argparse.Namespace) -> int:
+    """Record or list measured timings (issue 7 'learn from real runs', issue 10 cold vs warm). Numbers only."""
+    from . import timings
+    store = timings.Timings()
+    if args.timing_cmd == "list":
+        items = store.load()
+        if args.json:
+            from dataclasses import asdict
+            print(json.dumps([asdict(t) for t in items], indent=2))
+            return 0
+        if not items:
+            print("No timings recorded yet. Add one with `moni-pod timing add`.")
+        for t in items:
+            what = t.workload or t.model or "-"
+            extra = (f" {t.gb:g} GB" if t.gb else "") + (f" x{t.results}" if t.results > 1 else "") + \
+                    (" warm" if t.warm else (" cold" if t.phase == "generate" else ""))
+            print(f"{t.at} {t.phase:8s} {t.seconds:9.1f}s {t.gpu[:28]:28s} {what}{extra}"
+                  + (f"  ({t.note})" if t.note else ""))
+        return 0
+    gpu = args.gpu
+    if not gpu and args.pod:
+        rec = Ledger().get(args.pod)
+        gpu = rec.hw_id if rec else None
+    if args.timing_cmd == "import":
+        return _timing_import(args, store, gpu)
+    if not gpu:
+        print("NOT RECORDED: give --gpu <GPU type id> or --pod <moni_pod pod id>")
+        return 2
+    try:
+        t = timings.Timing(phase=args.phase, seconds=args.seconds, gpu=gpu, workload=args.workload, model=args.model,
+                           results=args.results, warm=args.warm, gb=args.gb, pod_id=args.pod, note=args.note or "")
+    except ValueError as e:
+        print(f"NOT RECORDED: {e}")
+        return 2
+    if _unknown_workloads({t.workload} if t.workload else set(), args.strict, "RECORDED"):
+        return 2
+    store.add(t)
+    print(f"RECORDED {t.phase} {t.seconds:g} s on {t.gpu}" + (f" for {t.workload}" if t.workload else ""))
+    return 0
+
+
+def _timing_import(args: argparse.Namespace, store, gpu: str | None) -> int:
+    """JSON Lines of Timing fields (issue 9/10 dogfood). All or nothing; numbers and ids only."""
+    from collections import Counter
+    from . import timings
+    if args.pod and not gpu:
+        print(f"NOT IMPORTED: {args.pod} is not in the moni_pod ledger; give --gpu instead")
+        return 2
+    try:
+        with open(args.file, encoding="utf-8-sig") as f:
+            text = f.read()
+    except OSError as e:
+        print(f"NOT IMPORTED: cannot read {args.file}: {e}")
+        return 2
+    items, errors = timings.parse_import(text, gpu=gpu, workload=args.workload, pod_id=args.pod)
+    if errors:
+        print(f"NOT IMPORTED: {len(errors)} line(s) refused, nothing recorded ({len(items)} line(s) were valid). "
+              "Fix the file and import it again.")
+        for e in errors[:20]:
+            print("  " + e)
+        if len(errors) > 20:
+            print(f"  ... {len(errors) - 20} more")
+        return 2
+    if not items:
+        print("NOT IMPORTED: no timing lines in the file")
+        return 2
+    if _unknown_workloads({t.workload for t in items if t.workload}, args.strict, "IMPORTED"):
+        print("NOT IMPORTED: nothing recorded (--strict). Fix the workload id(s) and import again.")
+        return 2
+    store.add_many(items)
+    c = Counter((t.phase, t.warm if t.phase == "generate" else None) for t in items)
+    parts = []
+    for (phase, warm), k in sorted(c.items(), key=lambda x: (x[0][0], str(x[0][1]))):
+        parts.append(f"{k} {phase}" + ("" if warm is None else (" warm" if warm else " cold")))
+    print(f"IMPORTED {len(items)} timing(s): " + ", ".join(parts)
+          + f". GPU(s): {', '.join(sorted({t.gpu for t in items}))}."
+          + (f" Workload(s): {', '.join(sorted({t.workload for t in items if t.workload}))}." if any(
+              t.workload for t in items) else "")
+          + " `moni-pod estimate` now uses them as measured (M).")
+    return 0
+
+
+def cmd_prefetch_status(args: argparse.Namespace, client=None, ssh=None) -> int:
+    """Read-only on RunPod (issue 8): read the pod's prefetch status over SSH and record it."""
+    from . import prefetch
+    try:
+        pf = prefetch.check(args.pod, client=client or _client(), ssh=ssh)
+    except (prefetch.PrefetchStatusError, RunPodError, OSError) as e:
+        print(f"PREFETCH STATUS UNKNOWN: {e}")
+        return 2
+    print(json.dumps(pf, indent=2) if args.json else prefetch.summary_line(pf))
+    return 0
+
+
+def cmd_secrets(args: argparse.Namespace, client=None) -> int:
+    """Read-only (issue 11): the account's RunPod secret NAMES, so an agent can check `--hf-secret` without the API
+    key or the RunPod MCP. Values are write-only in RunPod and dropped by the client before this sees anything."""
+    try:
+        names = (client or _client()).list_secret_names()
+    except (RunPodError, OSError, ValueError) as e:
+        print(f"SECRETS UNKNOWN: could not list RunPod secret names: {e}")
+        return 2
+    if args.json:
+        print(json.dumps({"names": names}, indent=2))
+        return 0
+    if not names:
+        print("No RunPod secrets in this account. Create one in the RunPod console -> Secrets "
+              f"({start_mod.SECRETS_CONSOLE}); the value is typed there by the user, never given to the agent.")
+        return 0
+    print(f"RunPod secrets in this account (names only, values are never read): {len(names)}")
+    for n in names:
+        print(f"  - {n}")
+    print("Use one with --hf-secret <name> on /moni-pod:gpu-start.")
     return 0
 
 
@@ -244,6 +456,10 @@ def explain_spend(sub: str, argv: list[str], session_id: str) -> str:
                 f"Session budget ${q.budget_usd:.2f}, already committed ${q.session_committed_usd:.2f}.")
         if q.volume_gb:
             text += f" Stopped, its {q.volume_gb} GB volume costs ${q.stopped_disk_per_hr * 24:.3f}/day until deleted."
+        if q.prefetch:
+            pf = q.prefetch
+            text += (f" Downloads model {pf['model']} ({pf['selected_gb']:g} GB, ~{pf['download_sec_est'] / 60:.0f} min "
+                     f"billed ~${pf['download_usd_est']:.2f}, estimate).")
         if q.problems:
             text += " REFUSED: " + "; ".join(q.problems)
         return text
@@ -309,6 +525,13 @@ def _add_spec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--name")
     p.add_argument("--ttl-methods", help=argparse.SUPPRESS)  # e.g. "curl": prove one stop path in tests
     p.add_argument("--no-local-ssh-key", action="store_true", help="do not put ~/.ssh/*.pub on the pod")
+    p.add_argument("--model", action="append",
+                   help="Hugging Face repo to download in the background at start (issue 8); repeat it (or give a "
+                        "comma list) for several models, downloaded one after another (issue 12)")
+    p.add_argument("--include", help="comma-separated file patterns to download, e.g. '*.safetensors,*.json'; "
+                                     "applied to every --model")
+    p.add_argument("--hf-secret", help="name of the RunPod secret holding the HF token (gated models); "
+                                       "never the token itself")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -352,8 +575,59 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--count", type=int, default=1, help="GPUs per pod")
     ls.add_argument("--min-vram", type=int, default=0, help="only GPUs with at least this many GB")
     ls.add_argument("--all", action="store_true", help="include GPUs with no stock")
+    ls.add_argument("--backend", choices=["runpod", "modal", "all"], default="runpod",
+                    help="modal: static Modal price table (no account, no stock); all: both")
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=cmd_list)
+
+    es = sub.add_parser("estimate", help="cost per result and wait time per in-stock GPU for a workload (read-only)")
+    es.add_argument("--workload", help="workload id; omit to list workloads")
+    es.add_argument("--count", type=int, default=1, help="number of results wanted")
+    es.add_argument("--max-wait", type=float, help="max seconds to wait per result once the pod is warm")
+    es.add_argument("--budget", type=float, help="max total USD for the N results")
+    es.add_argument("--cloud", choices=["SECURE", "COMMUNITY", "secure", "community"])
+    es.add_argument("--mode", choices=["interactive", "batch"], default="batch")
+    es.add_argument("--sessions-per-month", type=float, help="for re-download vs network volume")
+    es.add_argument("--datacenter", help="only stock in this data center (where a network volume would live)")
+    es.add_argument("--backend", choices=["runpod", "modal", "all"], default="runpod",
+                    help="modal: static Modal prices, per-second billing; all: RunPod and Modal in one table")
+    es.add_argument("--json", action="store_true")
+    es.set_defaults(func=cmd_estimate)
+
+    tm = sub.add_parser("timing", help="record or list measured timings used by estimate (numbers only)")
+    tsub = tm.add_subparsers(dest="timing_cmd", required=True)
+    ta = tsub.add_parser("add", help="record one measurement")
+    ta.add_argument("--phase", choices=["download", "startup", "generate"], required=True)
+    ta.add_argument("--seconds", type=float, required=True)
+    ta.add_argument("--gpu", help="GPU type id (or give --pod)")
+    ta.add_argument("--pod", help="moni_pod pod id the run was on (fills --gpu)")
+    ta.add_argument("--workload", help="workload id (startup/generate)")
+    ta.add_argument("--model", help="Hugging Face repo (download)")
+    ta.add_argument("--results", type=int, default=1, help="results produced in --seconds (generate)")
+    ta.add_argument("--warm", action="store_true", help="pod already up and model loaded")
+    ta.add_argument("--gb", type=float, help="download size in GB")
+    ta.add_argument("--note", help="short free text, e.g. '1024px 28 steps' - never a prompt")
+    ta.add_argument("--strict", action="store_true", help="refuse an unknown workload id instead of warning")
+    ti = tsub.add_parser("import", help="record many measurements from a JSON Lines file (all or nothing)")
+    ti.add_argument("file", help="one JSON object per line with Timing fields: phase, seconds, results, warm, "
+                                 "workload, gpu, gb, model, note - nothing else")
+    ti.add_argument("--pod", help="moni_pod pod id the runs were on (fills gpu from the ledger)")
+    ti.add_argument("--gpu", help="GPU type id for lines without one")
+    ti.add_argument("--workload", help="workload id for lines without one")
+    ti.add_argument("--strict", action="store_true", help="refuse the file if a workload id is unknown")
+    tl = tsub.add_parser("list", help="show recorded timings")
+    tl.add_argument("--json", action="store_true")
+    tm.set_defaults(func=cmd_timing)
+
+    pfs = sub.add_parser("prefetch-status", help="model prefetch progress on a pod, over SSH (read-only)")
+    pfs.add_argument("--pod", required=True)
+    pfs.add_argument("--json", action="store_true")
+    pfs.set_defaults(func=cmd_prefetch_status)
+
+    sc = sub.add_parser("secrets", help="names of the account's RunPod secrets, for --hf-secret (read-only; "
+                                        "values are never read)")
+    sc.add_argument("--json", action="store_true")
+    sc.set_defaults(func=cmd_secrets)
 
     sl = sub.add_parser("statusline", help="one line for the Claude Code status line (ledger only)")
     sl.set_defaults(func=lambda a: (print(notify.statusline()), 0)[1])

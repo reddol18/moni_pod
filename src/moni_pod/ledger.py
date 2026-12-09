@@ -65,6 +65,9 @@ class PodRecord:
     retrieved: bool | None = None  # user confirmed results were copied off the pod
     billed_usd: float | None = None  # RunPod billing figure at close
     closed: bool = False
+    # Issue 8: model prefetch. At start: model, sizes, estimate. After `moni-pod prefetch-status`: state,
+    # download_started/finished (UTC), seconds, bytes - billed GPU time shown as its own line in status.
+    prefetch: dict | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> "PodRecord":

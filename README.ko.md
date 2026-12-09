@@ -14,6 +14,7 @@ Pod의 시작과 종료는 사용자가 명령으로 직접 하고, 에이전트
 
 ```
 /moni-pod:gpu-list 24           # 24 GB 이상 GPU 재고, 시간당 요금, 잔액으로 쓸 수 있는 시간
+/moni-pod:gpu-estimate image-flux-dev-1024 10   # 재고 있는 GPU 중 결과물 1개당 가장 싼 것과 대기 시간
 /moni-pod:gpu-start 4090 2h     # 견적 -> 사용자 확인 -> 2시간 뒤 자동 정지하는 Pod 시작
 /moni-pod:gpu-status            # 켜진/정지된 Pod, 남은 시간, 누적 요금, 정지 후에도 나가는 디스크 요금, SSH 주소
 /moni-pod:gpu-extend pod-1 1h   # 자동 정지 시각 연장 (추가 비용 먼저 확인)
@@ -128,6 +129,33 @@ Claude 프로젝트 폴더.
 - 0.1.1 이전에 만든 Pod는 예전 타이머 방식(명령줄에 스크립트)을 그대로 쓰므로 `pkill -f curl`에 타이머가 죽을 수 있습니다.
 
 ## 변경 내역
+
+**0.2.0** (2026-12-09) — 결과물당 비용과 모델 미리 받기 (아직 실제 Pod로 측정하지 않음. 실사용 세션
+[이슈 9](https://github.com/reddol18/moni_pod/issues/9), [이슈 10](https://github.com/reddol18/moni_pod/issues/10)에서
+측정 예정, [`docs/dogfood-guide.md`](docs/dogfood-guide.md) 참고):
+
+- `moni-pod estimate` / `/moni-pod:gpu-estimate` (읽기 전용): 작업(FLUX.1-dev 이미지, Hunyuan3D-2 3D, Wan2.1 14B
+  영상, MusicGen large 음악, Stable Audio Open 효과음, 또는 `~/.moni_pod/workloads.json`에 직접 넣은 작업)과 재고
+  있는 GPU마다 결과물 1개당 초·요금, 첫 결과까지
+  걸리는 시간, N개의 총 시간·총 비용을 보여 줍니다. `--max-wait`와 예산(`--budget`, 없으면 세션 예산. RunPod와 Modal
+  행에 똑같이 적용)을 지키는 GPU 중 N개 총비용(콜드 스타트 포함)이 가장 싼 것을 추천합니다. 예산 안에 드는 것이 없으면
+  가장 싼 선택지와 필요한 `--budget`을 알려 줍니다. 시간당 가장 싼 GPU가 같은 기준으로 가장 싸지 않으면 그렇다고 알립니다. 대화형 모드는 Pod를 켜 둔 채 기다리는 비용과
+  다시 켜는 비용을 비교하고, `--sessions-per-month`는 모델을 매번 받는 것과 네트워크 볼륨에 두는 것을 비교합니다.
+  모든 숫자에 측정값(`M`, `moni-pod timing add`로 기록한 실제 실행) 또는 가정값(`A`, 출처 포함) 표시가 붙습니다
+  ([이슈 7](https://github.com/reddol18/moni_pod/issues/7), [ADR-0011](docs/adr/0011-estimate-cost-per-result.md)).
+- `moni-pod timing add|import|list` / `/moni-pod:gpu-timing`: 콜드·웜 생성, 시작 준비, 다운로드 시간을 기록합니다.
+  `import`는 타이밍 필드만 담긴 JSON Lines 파일을 읽습니다(프롬프트 같은 다른 키가 한 줄이라도 있으면 파일 전체를 거부).
+- `/gpu-start ... --model <hf 저장소> --include "<패턴>" --hf-secret <RunPod 시크릿 이름>`: Pod가 켜지자마자 모델을
+  백그라운드로 받습니다. 자동 정지에는 영향이 없습니다. 견적에 크기, 예상 다운로드 시간과 그동안 과금되는 금액, 같은 크기
+  네트워크 볼륨의 월 요금이 함께 나오고, `moni-pod prefetch-status`가 실제 다운로드 시간을 기록합니다
+  ([이슈 8](https://github.com/reddol18/moni_pod/issues/8), [ADR-0010](docs/adr/0010-model-prefetch.md)).
+- Modal 0~1단계 ([이슈 4](https://github.com/reddol18/moni_pod/issues/4), [ADR-0012](docs/adr/0012-modal-backend.md)):
+  `moni-pod list --backend modal`은 날짜가 적힌 고정 Modal GPU 가격표를 보여 줍니다(계정 불필요).
+  `moni-pod estimate --backend modal|all`은 초 단위로 과금되는 Modal 행을 같은 세션 예산 기준으로 추가합니다. moni-pod에서
+  Modal을 켜는 기능은 아직 없습니다. 에이전트(서브에이전트 포함)가 `modal run/deploy/serve/shell`이나 Modal을 호출하는
+  인라인 Python을 실행하면 매번 사용자에게 묻고, Modal 볼륨 삭제와 Modal 토큰 파일(`~/.modal.toml`) 읽기·쓰기는 막습니다. 에이전트가 쓴 Modal
+  코드의 시간 제한은 moni-pod가 강제할 수 없고, 파일 안에서 modal을 import하는 `python my_job.py`는 보이지 않습니다.
+  Modal 워크스페이스 지출 한도를 moni-pod 세션 예산과 같게 설정하세요.
 
 **0.1.1** (2026-11-21) — 실사용에서 나온 버그 수정. 모두 실제 Pod나 실제 Claude Code 실행으로 확인했습니다.
 
