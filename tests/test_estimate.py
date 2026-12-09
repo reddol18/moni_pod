@@ -1,5 +1,6 @@
 """Issue 7: `moni-pod estimate` - cost per result and wait time, not hourly price. Fake catalog only."""
 
+import fnmatch
 import json
 import math
 
@@ -240,13 +241,35 @@ def test_rtx3090_gets_a_prediction_in_estimate():
 
 def test_builtin_workloads_cover_image_3d_video_and_cite_sources():
     ws = A.load_workloads()
-    assert {"image-flux-dev-1024", "3d-hunyuan3d2", "video-wan21-i2v-14b-720p", "music-musicgen-large",
+    assert {"image-flux-dev-1024", "image-flux2-klein-4b-1024", "3d-hunyuan3d2", "video-wan21-i2v-14b-720p", "music-musicgen-large",
             "sfx-stable-audio-open"} <= set(ws)
     for w in ws.values():
         for f in [w.min_vram_gb, w.model_gb, *w.sec_per_result.values()]:
             assert f is None or ("http" in f.source or f.source.endswith((A.PLACEHOLDER, A.PLACEHOLDER_ISSUE9)))
     assert A.DOWNLOAD_GB_PER_SEC.source == A.PLACEHOLDER
     assert all("http" in f.source for f in A.GPU_TFLOPS.values())
+
+
+def test_flux2_klein_4b_workload_dogfood10():
+    w = A.BUILTIN["image-flux2-klein-4b-1024"]
+    assert w.model == "black-forest-labs/FLUX.2-klein-4B" and w.unit == "image"
+    assert w.min_vram_gb.value == 13 and w.min_vram_gb.tag == "assumed" and "FLUX.2-klein-4B" in w.min_vram_gb.source
+    assert w.model_gb.value == 15.98 and "2026-12-10" in w.model_gb.source
+    assert "FLUX.2-klein-4B" in w.model_gb.source
+    assert w.sec_per_result == {} and w.startup_sec is None  # nothing published on a named GPU: never a guess
+    assert "--hf-secret" not in w.notes and "Flux2KleinPipeline" in w.notes and "pixel-art-lora" in w.notes
+    # include keeps the diffusers layout and skips the duplicate single file (file list from the HF API, 2026-12-10)
+    files = ["flux-2-klein-4b.safetensors", "model_index.json", "scheduler/scheduler_config.json",
+             "text_encoder/model-00001-of-00002.safetensors", "tokenizer/tokenizer.json",
+             "transformer/diffusion_pytorch_model.safetensors", "vae/diffusion_pytorch_model.safetensors",
+             "README.md", "realism.jpg"]
+    kept = [f for f in files if any(fnmatch.fnmatch(f, p) for p in w.model_include)]
+    assert "flux-2-klein-4b.safetensors" not in kept and "realism.jpg" not in kept
+    assert "transformer/diffusion_pytorch_model.safetensors" in kept and "vae/diffusion_pytorch_model.safetensors" in kept
+    e = build(w=w, offers=[offer(L4, 24, secure=0.43), offer("NVIDIA GeForce RTX 3070", 8, community=0.13)])
+    assert e.recommended is None and all(r.sec_per_result is None for r in e.rows)
+    assert row(e, L4).fits and not row(e, "NVIDIA GeForce RTX 3070").fits  # 24 GB fits 13 GB, 8 GB does not
+    assert "VRAM 8 GB < 13 GB" in row(e, "NVIDIA GeForce RTX 3070").reasons
 
 
 def test_hunyuan_without_time_shows_no_data():

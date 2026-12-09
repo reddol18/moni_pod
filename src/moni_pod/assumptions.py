@@ -185,7 +185,9 @@ class Workload:
 
 
 _HF_LISTING = "Hugging Face file listing (https://huggingface.co/api/models/{}?blobs=true, 2026-12-09)"
-_FLUX_DOCS = "https://huggingface.co/docs/diffusers/main/en/api/pipelines/flux"
+_HF_LISTING_1210 = "Hugging Face file listing (https://huggingface.co/api/models/{}?blobs=true, 2026-12-10)"
+_FLUX2_KLEIN = "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B (model card)"
+_FLUX_DOCS ="https://huggingface.co/docs/diffusers/main/en/api/pipelines/flux"
 _WAN = "https://github.com/Wan-Video/Wan2.1 (README, assets/comp_effic.png, single GPU, --offload_model True)"
 _SA3 = "https://github.com/Stability-AI/stable-audio-3 README, Performance table"
 _SA3_INCLUDE = ("model.safetensors", "model_config.json", "t5gemma-b-b-ul2/*", "LICENSE.md", "LICENSE_GEMMA.md",
@@ -205,6 +207,26 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
             7.3, "bf16 baseline on H100, resolution/steps not stated "
                  "(https://pytorch.org/blog/presenting-flux-fast-making-flux-go-brrr-on-h100s/)")},
         notes="gated: needs --hf-secret. Skips the duplicate single-file flux1-dev.safetensors (23.8 GB).",
+    ),
+    # Dogfood #10. Model card and BFL's announcement state ~13 GB VRAM but no seconds per image on a named GPU
+    # ("sub-second", "under 0.5s on modern hardware"; the chart is GB200 bf16 for unnamed klein variants).
+    Workload(
+        id="image-flux2-klein-4b-1024", title="Image: FLUX.2 [klein] 4B, 1024px, 4 steps, bf16", unit="image",
+        min_vram_gb=assumed(13, f"'fits in ~13GB VRAM and is accessible on NVIDIA RTX 3090/4070 and above' "
+                                f"({_FLUX2_KLEIN}, checked 2026-12-10; same figure in "
+                                f"https://bfl.ai/blog/flux2-klein-towards-interactive-visual-intelligence). "
+                                f"The flux2 GitHub README says ~8GB; the higher figure is kept"),
+        model="black-forest-labs/FLUX.2-klein-4B",
+        model_gb=assumed(15.98, "diffusers layout of 23.74 GB, "
+                                + _HF_LISTING_1210.format("black-forest-labs/FLUX.2-klein-4B")),
+        model_include=("model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "transformer/*", "vae/*"),
+        startup_sec=None,
+        sec_per_result={},  # no published seconds per image on a named GPU: "no data" until measured
+        notes="not gated, apache-2.0. diffusers Flux2KleinPipeline (needs diffusers from git main per the model "
+              "card), num_inference_steps=4, guidance_scale=1.0. Skips the duplicate single-file "
+              "flux-2-klein-4b.safetensors (7.75 GB). No published seconds per image on a named GPU (only "
+              "'sub-second' claims) - record one with `moni-pod timing add|import`. Dogfood #10 also loads the LoRA "
+              "limbicnation/pixel-art-lora (apache-2.0, 0.33 GB); it is not part of this workload.",
     ),
     Workload(
         id="3d-hunyuan3d2", title="3D: Hunyuan3D-2, shape + texture", unit="mesh",

@@ -130,6 +130,12 @@ Claude 프로젝트 폴더.
 
 ## 변경 내역
 
+**Unreleased**
+
+- `estimate` 작업 `image-flux2-klein-4b-1024` 추가(FLUX.2 [klein] 4B, 1024px, 4 스텝, 게이트 없음. VRAM 13 GB 이상과
+  diffusers 구성 15.98 GB 다운로드는 출처 있음. 공개된 이미지당 시간이 없어 측정 전까지 "no data") —
+  [이슈 10](https://github.com/reddol18/moni_pod/issues/10) 실사용 세션용.
+
 **0.2.1** (2026-12-09) — 첫 실사용 세션([이슈 9](https://github.com/reddol18/moni_pod/issues/9))의 후속 수정
 ([이슈 14](https://github.com/reddol18/moni_pod/issues/14), [이슈 15](https://github.com/reddol18/moni_pod/issues/15)):
 

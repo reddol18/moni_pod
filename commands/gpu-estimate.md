@@ -7,7 +7,8 @@ argument-hint: "[workload] [count] [max wait s] [budget] [interactive|batch]"
 Read-only GPU estimate for a generation workload. Request: $ARGUMENTS
 
 Run `uv run --quiet --project "${CLAUDE_PLUGIN_ROOT}" moni-pod estimate` with, as the request asks:
-- no `--workload` first if you do not know the workload id: it lists them (image `image-flux-dev-1024`, video
+- no `--workload` first if you do not know the workload id: it lists them (image `image-flux-dev-1024`,
+  `image-flux2-klein-4b-1024`, video
   `video-wan21-i2v-14b-720p`, 3D `3d-hunyuan3d2`, music `music-musicgen-large`, sound effects
   `sfx-stable-audio-open`, plus the user's own);
 - `--workload <id> --count <N>`; `--max-wait <seconds per result once the pod is warm>`; `--budget <USD for N>`

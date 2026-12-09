@@ -134,6 +134,12 @@ These are the known gaps. Each one was found during development and is written u
 
 ## Changes
 
+**Unreleased**
+
+- `estimate` workload `image-flux2-klein-4b-1024` (FLUX.2 [klein] 4B, 1024px, 4 steps; not gated; >= 13 GB VRAM and a
+  15.98 GB diffusers download, both cited; no published seconds per image, so "no data" until measured) for the
+  [issue 10](https://github.com/reddol18/moni_pod/issues/10) dogfood.
+
 **0.2.1** (2026-12-09) — follow-ups from the first dogfood session
 ([issue 9](https://github.com/reddol18/moni_pod/issues/9); fixes
 [issue 14](https://github.com/reddol18/moni_pod/issues/14) and
