@@ -134,6 +134,26 @@ These are the known gaps. Each one was found during development and is written u
 
 ## Changes
 
+**0.2.1** (2026-12-09) — follow-ups from the first dogfood session
+([issue 9](https://github.com/reddol18/moni_pod/issues/9); fixes
+[issue 14](https://github.com/reddol18/moni_pod/issues/14) and
+[issue 15](https://github.com/reddol18/moni_pod/issues/15)):
+
+- `moni-pod status` without `--session` marks this session's pods from `CLAUDE_CODE_SESSION_ID` (set by Claude Code
+  in its shell tools), so `status --json` and the `/moni-pod:gpu-stop` list agree; the JSON shows the `session_id` used.
+- The Modal lock looks only at what runs: Modal commands mentioned in quoted text, here-strings or heredocs
+  (`gh issue comment --body @'...'@`, `git commit -m "..."`) are no longer denied or asked. Code passed to
+  `python -c`, `bash -c`, `ssh host "..."` or piped into an interpreter is still checked; the RunPod rules are unchanged.
+- `reconcile` / `stop` read billing over the pod's own lifetime in daily buckets (before: the last 31 days only), and
+  say "billing outside the lookup window" instead of "no charge" when RunPod's answer does not cover it.
+  Records already closed are not reopened.
+- `--hf-secret`: the pod also saves the token for SSH shells in `~/.cache/huggingface/token` (mode 600, never
+  printed or logged; ADR-0010 decision 13).
+- `estimate` speed table: RTX 3070, 3080, 3080 Ti, 3090, 3090 Ti, 4070 Ti, 4080, 5080, RTX A4000, A4500, V100 SXM2,
+  H100 NVL, H200 NVL, B200, B300, each from an NVIDIA whitepaper or datasheet (cited in `assumptions.py`).
+- Dogfood guide: test the script before the pod starts, load from the prefetch directory with `HF_HUB_OFFLINE=1`
+  (stable-audio-3 example), copy MP3 listening copies instead of WAVs.
+
 **0.2.0** (2026-12-09) — cost per result and model prefetch (not yet measured on a live pod; the dogfood sessions
 [issue 9](https://github.com/reddol18/moni_pod/issues/9) and [issue 10](https://github.com/reddol18/moni_pod/issues/10)
 will measure them, see [`docs/dogfood-guide.md`](docs/dogfood-guide.md)):

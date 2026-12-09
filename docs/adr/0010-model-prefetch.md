@@ -81,6 +81,31 @@ in the ledger as its own line, the token never on a command line, and the TTL st
     in case → warning; lookup failure (network, a key without `secrets:read`) → warning, not refused. `moni-pod
     secrets` lists the names for agents (read-only; the lock hook does not match it).
 
+13. **HF token in SSH shells (issue 15, 2026-12-09)**: dogfood #9 showed that the RunPod secret reference works
+    (the gated prefetch succeeded) but `HF_TOKEN` lives only in the container's own environment (`/proc/1/environ`);
+    SSH sessions do not inherit it, so a second model downloaded by hand got 401. Decision: when `HF_TOKEN` is set,
+    `PREFETCH_SH` first writes it once to the login user's Hugging Face token file,
+    `${HOME:-/root}/.cache/huggingface/token`, in a subshell with `umask 077` and then `chmod 600`. That is
+    `$HF_HOME/token` with the default `HF_HOME` - the path `huggingface_hub` and the `hf` CLI read when `HF_TOKEN` is
+    not set (https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables, `HF_TOKEN`,
+    `HF_TOKEN_PATH`, `HF_HOME`). The default path is used on purpose: an `HF_HOME` set only in the container env is
+    not seen by SSH shells either. Rules: the value goes through the shell builtin `printf` from the env (no process
+    command line, no literal in any script); an existing token file is never overwritten (`left as is` in the log);
+    the log line names the path only; the token is never in stdout, the prefetch log, the status JSON, the ledger or
+    `moni-pod status`. The file lives on the container disk under `/root`, not on the `/workspace` volume, so it does
+    not outlive the container disk.
+    - Alternative rejected: an `export HF_TOKEN=$(... /proc/1/environ ...)` line in the root shell profile. It keeps
+      the token off the disk, but puts it in every SSH shell's environment, where any `env`/`printenv`/`set` an agent
+      runs while debugging prints it into the conversation. The token file is read only by Hugging Face code and has
+      to be named on purpose to be shown.
+    - Alternative rejected: `huggingface_hub.login(token=...)`: it validates over the network (a transient failure
+      would skip the file) and prints status lines; the file format is just the token, so writing it is enough.
+    - Limits: only users whose home is `$HOME` at container start (root on RunPod images) get it; an image that runs
+      SSH as another user needs the same file in that user's home. A pod started without `--model` runs no prefetch,
+      so it gets no file either (`--hf-secret` only takes effect together with `--model`). Tests (local `sh`, fake env token):
+      file written with the token and mode 600 (mode checked on POSIX), the fake token in none of stdout, stderr or
+      the status JSON; an existing token file left alone; no file without `HF_TOKEN`.
+
 ## Alternatives considered
 
 - **Download in the original command / user's own setup**: the user does that today; it gives no size, estimate or

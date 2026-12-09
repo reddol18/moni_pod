@@ -123,6 +123,42 @@ def test_cli_offline_json(capsys):
     assert out["rows"][0]["pod_id"] == "pod-test-1" and out["rows"][0]["this_session"] is True
 
 
+def _marks(capsys, argv):
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    if "--json" in argv:
+        d = json.loads(out)
+        return {r["pod_id"]: r["this_session"] for r in d["rows"]}, d["session_id"]
+    return {line.split()[1]: line.startswith("*") for line in out.splitlines()
+            if line[:2] in ("* ", "+ ") and len(line.split()) > 1 and line.split()[1] in ("t1", "other")}, None
+
+
+def test_session_decision_same_in_status_json_and_gpu_stop_listing(monkeypatch, capsys):
+    """Issue 14.1: #9 pod showed this_session false in a hand-run `status --json` (no --session) but `*` in the
+    /moni-pod:gpu-stop listing (`status --session ${CLAUDE_SESSION_ID}`). Without --session the CLI now reads
+    CLAUDE_CODE_SESSION_ID, which Claude Code sets to the same id in its shell tools."""
+    Ledger().upsert(managed())
+    Ledger().upsert(managed(pod_id="pod-other", name="other", session_id="sess-B"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-A")
+    gpu_stop_view, _ = _marks(capsys, ["status", "--offline", "--session", "sess-A"])  # what gpu-stop.md runs
+    json_view, sid = _marks(capsys, ["status", "--offline", "--json"])  # what an agent runs by hand
+    text_view, _ = _marks(capsys, ["status", "--offline"])
+    assert sid == "sess-A"
+    assert json_view == {"pod-test-1": True, "pod-other": False}
+    assert gpu_stop_view == text_view == {"t1": True, "other": False}
+    # an explicit --session still wins over the environment
+    other_view, sid = _marks(capsys, ["status", "--offline", "--json", "--session", "sess-B"])
+    assert sid == "sess-B" and other_view == {"pod-test-1": False, "pod-other": True}
+
+
+def test_session_unknown_is_said_not_silently_false(capsys):
+    Ledger().upsert(managed())
+    assert cli.main(["status", "--offline"]) == 0
+    assert "session id unknown" in capsys.readouterr().out
+    assert cli.main(["status", "--offline", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["session_id"] is None
+
+
 def test_cli_without_key_falls_back(capsys):
     assert cli.main(["status"]) == 0
     assert "RUNPOD_API_KEY not found" in capsys.readouterr().out

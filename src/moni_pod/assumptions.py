@@ -72,7 +72,41 @@ def download_speed(items: list[timings_mod.Timing]) -> Figure:
 _ADA = "https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf"
 _ADA_PRO = ("https://images.nvidia.com/aem-dam/en-zz/Solutions/technologies/"
             "NVIDIA-ADA-GPU-PROVIZ-Architecture-Whitepaper_1.1.pdf")
+# Issue 15 (dogfood #9: RTX 3090 showed "no data"). Added 2026-12-09 from the documents below, read as text; the
+# figure is the dense (first) number of "Peak BF16 Tensor TFLOPS with FP32 Accumulate" unless the source says
+# otherwise. GPUs in `moni-pod list` still without a figure: RTX 4080 SUPER, RTX A2000, RTX 2000/4000/5000 Ada,
+# RTX PRO 4000/4500/5000/6000 Blackwell (incl. MIG), A100 SXM4 40GB, AMD MI300X/MI350X - no FP16/BF16 dense figure
+# in an NVIDIA document read for this table.
+_GA102 = ("https://images.nvidia.com/aem-dam/en-zz/Solutions/geforce/ampere/pdf/"
+          "NVIDIA-ampere-GA102-GPU-Architecture-Whitepaper-V1.pdf")
+_RTX_BW = "https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf"
+_BF16 = "BF16 tensor, FP32 accumulate, dense"
+_HGX = "https://www.nvidia.com/en-us/data-center/hgx/"
 GPU_TFLOPS: dict[str, Figure] = {
+    "NVIDIA GeForce RTX 3070": assumed(40.6, f"{_BF16}, GA102 whitepaper Table 10 ({_GA102})"),
+    "NVIDIA GeForce RTX 3080": assumed(59.5, f"{_BF16}, GA102 whitepaper Table 2, 10 GB ({_GA102})"),
+    "NVIDIA GeForce RTX 3080 Ti": assumed(68.2, f"{_BF16}, Ada whitepaper Table 3 ({_ADA})"),
+    "NVIDIA GeForce RTX 3090": assumed(71.0, f"{_BF16}, GA102 whitepaper Table 9 ({_GA102})"),
+    "NVIDIA GeForce RTX 3090 Ti": assumed(80.0, f"{_BF16}, Ada whitepaper Table 2 ({_ADA})"),
+    "NVIDIA GeForce RTX 4070 Ti": assumed(80.2, f"{_BF16}, RTX Blackwell whitepaper Table 5 ({_RTX_BW})"),
+    "NVIDIA GeForce RTX 4080": assumed(97.5, f"{_BF16}, RTX 4080 16 GB, Ada whitepaper Table 3 ({_ADA})"),
+    "NVIDIA GeForce RTX 5080": assumed(112.6, f"{_BF16}, RTX Blackwell whitepaper Table 4 ({_RTX_BW})"),
+    "NVIDIA RTX A4000": assumed(76.7, "half the sparse 'Tensor performance 153.4 TFLOPS' (https://www.nvidia.com/"
+                                      "content/dam/en-zz/Solutions/gtcs21/rtx-a4000/nvidia-rtx-a4000-datasheet.pdf)"),
+    "NVIDIA RTX A4500": assumed(94.6, "half the sparse 'Tensor performance 189.2 TFLOPS' (https://www.nvidia.com/"
+                                      "content/dam/en-zz/Solutions/design-visualization/rtx/"
+                                      "nvidia-rtx-a4500-datasheet.pdf)"),
+    "Tesla V100-SXM2-16GB": assumed(125.0, "'Tensor Performance 125 TFLOPS' for V100 SXM2 - FP16 mixed precision, "
+                                           "Volta has no BF16 and no sparsity (https://images.nvidia.com/content/"
+                                           "technologies/volta/pdf/volta-v100-datasheet-update-us-1165301-r5.pdf)"),
+    "NVIDIA H100 NVL": assumed(835.5, "half the 1,671 BF16 Tensor Core 'with sparsity' "
+                                      "(https://www.nvidia.com/en-us/data-center/h100/)"),
+    "NVIDIA H200 NVL": assumed(835.5, "half the 1,671 BF16 Tensor Core 'with sparsity', preliminary "
+                                      "(https://www.nvidia.com/en-us/data-center/h200/)"),
+    "NVIDIA B200": assumed(2250.0, f"HGX B200 FP16/BF16 36 PFLOPS sparse for 8 GPUs, 'Dense is 1/2 sparse', / 8 "
+                                   f"({_HGX})"),
+    "NVIDIA B300 SXM6 AC": assumed(2250.0, f"HGX B300 FP16/BF16 36 PFLOPS sparse for 8 GPUs, 'Dense is 1/2 "
+                                           f"sparse', / 8 ({_HGX})"),
     "NVIDIA GeForce RTX 4090": assumed(165.2, f"Ada whitepaper, FP32 accumulate ({_ADA})"),
     "NVIDIA GeForce RTX 5090": assumed(209.5, "RTX Blackwell whitepaper (https://images.nvidia.com/aem-dam/Solutions/"
                                               "geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf)"),

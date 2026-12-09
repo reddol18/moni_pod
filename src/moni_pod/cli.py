@@ -17,6 +17,17 @@ from .ledger import Ledger, utcnow
 from .runpod_api import RunPodClient, RunPodError
 
 
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+
+
+def current_session(explicit: str | None) -> str | None:
+    """Issue 14: "this session" must not depend on whether `--session` was typed. The commands pass
+    `${CLAUDE_SESSION_ID}`; an agent running `moni-pod status --json` by hand usually does not. Claude Code sets
+    CLAUDE_CODE_SESSION_ID in Bash/PowerShell tool and hook subprocesses to the same id as the hook JSON's
+    `session_id` (https://code.claude.com/docs/en/env-vars), so it is the fallback. An explicit value wins."""
+    return explicit or os.environ.get(SESSION_ENV) or None
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     now = utcnow()
     ledger_pods = Ledger().load()
@@ -55,8 +66,10 @@ def cmd_status(args: argparse.Namespace) -> int:
                 except (RunPodError, OSError) as e:
                     errors.append(f"could not read billing: {e}")
 
-    rep = status.build(now, ledger_pods, live, session_id=args.session,
+    session_id = current_session(args.session)
+    rep = status.build(now, ledger_pods, live, session_id=session_id,
                        stale_stopped_hours=settings.load().stale_stopped_hours)
+    rep.session_id = session_id
     rep.errors = errors
     rep.billed_today_usd = billed_today
     rep.account = account
@@ -539,7 +552,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("status", help="show pods, elapsed time, TTL left and estimated cost (read-only)")
-    s.add_argument("--session", help="Claude Code session id, to mark this session's pods")
+    s.add_argument("--session", help="Claude Code session id, to mark this session's pods (default: "
+                   f"${SESSION_ENV}, which Claude Code sets in its Bash/PowerShell tools)")
     s.add_argument("--json", action="store_true")
     s.add_argument("--billing", action="store_true", help="also read today's RunPod pod billing")
     s.add_argument("--offline", action="store_true", help="ledger only; do not call RunPod")

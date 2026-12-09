@@ -10,6 +10,7 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)  # set when pytest runs inside Claude Code
     monkeypatch.chdir(tmp_path)
     # The real moni_pod/.env (with the real key) sits at PACKAGE_ROOT: point it at an empty dir in tests.
     from moni_pod import config

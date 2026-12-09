@@ -205,9 +205,25 @@ class RunPodClient:
     def pod_billing(self, *, pod_id: str | None = None, bucket_size: str = "day",
                     last_n: int | None = None, start_time: str | None = None,
                     end_time: str | None = None) -> dict:
+        """GET /v2/billing/pods (https://docs.runpod.io/api-reference-v2/billing/get-pod-billing-history).
+        `lastN` and `startTime`/`endTime` are mutually exclusive. The reference documents no pagination and no
+        maximum range; a `pagination.nextCursor` is still followed if one comes back (issue 14), so a long window
+        is never silently cut to its first page. `metadata` is the first page's (it echoes the resolved window)."""
         if (start_time is None) != (end_time is None):
             raise ValueError("startTime and endTime must be given together (API returns 400 otherwise)")
-        return self._request("GET", "/billing/pods", {
-            "podId": pod_id, "bucketSize": bucket_size, "lastN": last_n,
-            "startTime": start_time, "endTime": end_time,
-        })
+        if last_n is not None and start_time is not None:
+            raise ValueError("lastN and startTime/endTime are mutually exclusive")
+        params = {"podId": pod_id, "bucketSize": bucket_size, "lastN": last_n,
+                  "startTime": start_time, "endTime": end_time}
+        first = self._request("GET", "/billing/pods", params) or {}
+        records = list(first.get("records") or [])
+        page, seen = first, set()
+        for _ in range(100):  # hard stop: never loop on a server that repeats its cursor
+            pag = page.get("pagination") or {}
+            cursor = pag.get("nextCursor")
+            if not cursor or pag.get("hasNextPage") is False or cursor in seen:
+                break
+            seen.add(cursor)
+            page = self._request("GET", "/billing/pods", dict(params, cursor=cursor)) or {}
+            records.extend(page.get("records") or [])
+        return dict(first, records=records)

@@ -209,6 +209,35 @@ def test_scaled_by_tflops_from_nearest_gpu():
     assert A.sec_per_result(wan, "Unknown GPU", []) is None
 
 
+ISSUE15_GPUS = {  # RunPod id -> dense BF16 (or FP16 tensor) TFLOPS from the cited NVIDIA document
+    "NVIDIA GeForce RTX 3070": 40.6, "NVIDIA GeForce RTX 3080": 59.5, "NVIDIA GeForce RTX 3080 Ti": 68.2,
+    "NVIDIA GeForce RTX 3090": 71.0, "NVIDIA GeForce RTX 3090 Ti": 80.0, "NVIDIA GeForce RTX 4070 Ti": 80.2,
+    "NVIDIA GeForce RTX 4080": 97.5, "NVIDIA GeForce RTX 5080": 112.6, "NVIDIA RTX A4000": 76.7,
+    "NVIDIA RTX A4500": 94.6, "Tesla V100-SXM2-16GB": 125.0, "NVIDIA H100 NVL": 835.5, "NVIDIA H200 NVL": 835.5,
+    "NVIDIA B200": 2250.0, "NVIDIA B300 SXM6 AC": 2250.0,
+}
+
+
+@pytest.mark.parametrize("gpu,tflops", ISSUE15_GPUS.items())
+def test_issue15_gpus_have_sourced_figures(gpu, tflops):
+    f = A.GPU_TFLOPS[gpu]
+    assert f.value == tflops and f.tag == "assumed" and "nvidia.com" in f.source
+
+
+def test_rtx3090_gets_a_prediction_in_estimate():
+    """Issue 15: dogfood #9 skipped the cheapest 24 GB GPU because `estimate` said "no data"."""
+    sa3 = A.BUILTIN["sfx-stable-audio-3-small"]
+    r3090 = "NVIDIA GeForce RTX 3090"
+    e = build(w=sa3, offers=[offer(r3090, 24, community=0.22), offer(A40, 48, secure=0.59)], count=5)
+    r = row(e, r3090)
+    assert r.sec_per_result is not None and "no data" not in r.reasons
+    assert r.sec_per_result.value == pytest.approx(0.46 * 989.5 / 71.0)  # scaled from the H200 figure
+    assert "scaled from" in r.sec_per_result.source
+    for gpu in ("NVIDIA GeForce RTX 4080 SUPER", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX PRO 6000 Blackwell "
+                "Server Edition"):  # no NVIDIA dense BF16 figure read: still no guess
+        assert gpu not in A.GPU_TFLOPS
+
+
 def test_builtin_workloads_cover_image_3d_video_and_cite_sources():
     ws = A.load_workloads()
     assert {"image-flux-dev-1024", "3d-hunyuan3d2", "video-wan21-i2v-14b-720p", "music-musicgen-large",

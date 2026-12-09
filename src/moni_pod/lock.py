@@ -11,6 +11,8 @@
   subagents; `modal volume rm|delete`, writes to ~/.modal.toml (`modal token new|set` included) and any read of it
   (shell commands naming it other than a bare existence check, the Read tool) → deny; everything
   else (`modal app list|stop|logs`, `modal billing report`, `modal --help`) → no output.
+  The Modal rules look only at text that runs (`executed_text`, issue 14): a `gh issue comment --body @'...'@` or
+  `git commit -m "..."` that mentions `modal volume rm` is not a Modal call.
 Text matching catches the direct paths an agent normally takes, not deliberate obfuscation (README limits).
 """
 
@@ -56,6 +58,103 @@ MODAL_TOKEN_CMD = re.compile(_MODAL + r"token\s+(?:new|set)\b", re.I)
 MODAL_TOKEN_FILE = re.compile(r"\.modal\.toml\b", re.I)
 MODAL_UNENFORCED = ("moni-pod cannot enforce a timeout/TTL on agent-written Modal code; "
                     "Modal runs count against the same session budget")
+
+
+# ---- what actually runs (issue 14.2) ---------------------------------------------------------------
+# The Modal patterns are matched against the command with inert text blanked out: quoted strings, PowerShell
+# here-strings (@'...'@, @"..."@) and heredocs (<<EOF ... EOF) passed as arguments (`gh issue comment --body`,
+# `git commit -m`, `--body-file - <<EOF`, `Set-Content x.md @'...'@`). Text is kept when it is executed:
+# - the argument of -c / -Command / /c / -e (python -c, bash -c, pwsh -Command, cmd /c, node -e) or iex/eval;
+# - every quoted string of a segment whose command is a shell or ssh (bash, sh, pwsh, powershell, cmd, wsl, ssh);
+# - a here-string/heredoc fed to an interpreter (`@'...'@ | python -`, `python - <<EOF`, `ssh host bash <<EOF`);
+# - a double-quoted string with $( ) (command substitution runs);
+# - a quoted string without whitespace (a path or a single argument, e.g. "$HOME\.modal.toml") or a quoted path
+#   that ends in .modal.toml.
+# An unterminated quote keeps the rest of the line as is. The RunPod and ledger rules still see the raw command.
+_EXEC_FLAG = re.compile(r"(?:^|[\s;&|(])(?:-c|-Command|--command|/c|/k|-e|-EncodedCommand)$|"
+                        r"(?:^|[\s;&|(])(?:iex|Invoke-Expression|eval|exec)$", re.I)
+_SHELL_SEGMENT = re.compile(r"^\s*(?:&\s*)?['\"]?(?:[\w.:~/\\-]*[/\\])?(?:ssh|bash|sh|zsh|dash|pwsh|powershell|cmd|wsl)"
+                            r"(?:\.exe)?['\"]?(?:\s|$)", re.I)
+_INTERP = re.compile(r"(?:^|[\s|&;(/\\])(?:python\d*(?:\.\d+)?|py|sh|bash|zsh|dash|pwsh|powershell|node|ssh|"
+                     r"iex|Invoke-Expression)(?:\.exe)?(?:\s|$)", re.I)
+_PIPE_INTERP = re.compile(r"^\s*\|\s*(?:&\s*)?(?:uv\s+run\s+)?(?:python\d*(?:\.\d+)?|py|sh|bash|zsh|pwsh|powershell|"
+                          r"node|iex|Invoke-Expression|ssh)\b", re.I)
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
+_TOKEN_PATH = re.compile(r"^\s*(?:[A-Za-z]:|[~$%./\\])[^\n]*[\\/]\.modal\.toml\s*$", re.I)
+
+
+def _segment(prefix: str) -> str:
+    """The current simple command: text after the last newline or ; & | ( in what was emitted so far."""
+    return re.split(r"[\n;&|(]", prefix)[-1]
+
+
+def _keep_quoted(prefix: str, content: str, quote: str) -> bool:
+    return bool(_EXEC_FLAG.search(prefix.rstrip()) or _SHELL_SEGMENT.match(_segment(prefix))
+                or not re.search(r"\s", content) or _TOKEN_PATH.match(content)
+                or (quote == '"' and "$(" in content))
+
+
+def _close_quote(cmd: str, i: int) -> int:
+    """Index of the quote closing the one at i, or -1. '' / "" inside count as escapes (PowerShell); in double
+    quotes a backslash (sh) or backtick (PowerShell) escapes the next character."""
+    q, j, n = cmd[i], i + 1, len(cmd)
+    while j < n:
+        ch = cmd[j]
+        if q == '"' and ch in "\\`":
+            j += 2
+            continue
+        if ch == q:
+            if j + 1 < n and cmd[j + 1] == q:
+                j += 2
+                continue
+            return j
+        j += 1
+    return -1
+
+
+def executed_text(cmd: str) -> str:
+    """The command with inert quoted / here-string / heredoc text replaced by empty quotes (see above)."""
+    out: list[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        # PowerShell here-string: @' or @" at the end of a line, closed by '@ / "@ at the start of a line.
+        if c == "@" and i + 1 < n and cmd[i + 1] in "'\"" and re.match(r"[ \t]*\r?\n", cmd[i + 2:]):
+            q = cmd[i + 1]
+            m = re.compile(r"\n" + re.escape(q) + "@").search(cmd, i + 2)
+            if m:
+                prefix = "".join(out)
+                after = cmd[m.end():].split("\n", 1)[0]
+                keep = _EXEC_FLAG.search(prefix.rstrip()) or _PIPE_INTERP.match(after)
+                out.append(cmd[i:m.end()] if keep else q + q)
+                i = m.end()
+                continue
+        # heredoc: <<TAG / <<-TAG / <<'TAG' ... a line that is TAG
+        if cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            m = _HEREDOC.match(cmd, i)
+            nl = cmd.find("\n", m.end()) if m else -1
+            if m and nl != -1:
+                tag = re.escape(m.group(3))
+                end = re.compile((r"^[ \t]*" if m.group(1) else "^") + tag + r"[ \t]*\r?$", re.M).search(cmd, nl + 1)
+                stop = end.end() if end else n
+                rest = cmd[m.end():nl]
+                keep = _INTERP.search(_segment("".join(out))) or _PIPE_INTERP.match(rest)
+                out.append(cmd[i:m.end()] + executed_text(rest) + "\n")
+                out.append(cmd[nl + 1:stop] if keep else "")
+                i = stop
+                continue
+        if c in "'\"":
+            j = _close_quote(cmd, i)
+            if j == -1:  # unbalanced (e.g. an apostrophe in a word): keep the rest as is
+                out.append(cmd[i:])
+                break
+            content = cmd[i + 1:j]
+            out.append(cmd[i:j + 1] if _keep_quoted("".join(out), content, c) else c + c)
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 LOOKUP_HINT = " For GPU, price or stock lookups use `moni-pod list` (/moni-pod:gpu-list) instead of the API key."
@@ -136,12 +235,13 @@ MODAL_TOKEN_EXISTS = re.compile(
 
 
 def modal_deny(command: str) -> dict | None:
-    if MODAL_VOLUME_DELETE.search(command):
+    run = executed_text(command)  # issue 14.2: quoted / here-string text passed as an argument is not run
+    if MODAL_VOLUME_DELETE.search(run):
         return _deny_plain("deleting Modal volumes or files on them is locked (they may hold unretrieved results). "
                            "The user can do it in their own terminal.")
-    if MODAL_TOKEN_CMD.search(command) or (MODAL_TOKEN_FILE.search(command) and WRITEISH.search(command)):
+    if MODAL_TOKEN_CMD.search(run) or (MODAL_TOKEN_FILE.search(run) and WRITEISH.search(run)):
         return _deny_plain("the Modal token file (~/.modal.toml) is written only by the user.")
-    if MODAL_TOKEN_FILE.search(command) and not MODAL_TOKEN_EXISTS.match(command):
+    if MODAL_TOKEN_FILE.search(run) and not MODAL_TOKEN_EXISTS.match(command):
         # cat/type/Get-Content/gc/more/grep/Select-String/python open(...) or anything else that names the file
         return _deny_plain(MODAL_TOKEN_READ_REASON)
     return None
@@ -149,8 +249,9 @@ def modal_deny(command: str) -> dict | None:
 
 def modal_ask(command: str, session_id: str, agent_type: str | None = None) -> dict | None:
     """Agent-run Modal that can start containers: always the user's own permission prompt (never allow, never deny)."""
-    m = MODAL_SPEND.search(command)
-    inline = MODAL_PY_IMPORT.search(command) and MODAL_PY_SPEND.search(command)
+    run = executed_text(command)  # issue 14.2: only what runs; the prompt still shows the whole command
+    m = MODAL_SPEND.search(run)
+    inline = MODAL_PY_IMPORT.search(run) and MODAL_PY_SPEND.search(run)
     if not m and not inline:
         return None
     shown = " ".join(command.split())

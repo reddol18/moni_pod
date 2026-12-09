@@ -37,6 +37,19 @@ RunPod except what the user's slash commands do.
 
 ## One session, step by step
 
+### 0. Prepare and test the generation script before the pod exists
+
+The pod bills from the moment it starts. In dogfood #9 most of the 1 h 08 min session went to reading the library's
+code and fixing shell quoting inside the pod, not to generating. Before asking for `/moni-pod:gpu-start`:
+
+- Write the whole generation script locally (loading from `/workspace/models/...`, the timing helper below, output
+  paths, the job list in a separate JSON file) and a small `run.sh` that runs it with its logs redirected to files.
+- Read the library's loading code now, not on the pod (see "Libraries that re-download" below).
+- Test what you can without a GPU: `python -m py_compile gen.py`, the imports in a local venv, the JSON jobs file,
+  and if the library runs on CPU, one tiny job.
+- On the pod, copy the files over with `scp` and run `bash run.sh` (or `nohup bash run.sh &`). Do not type multi-line
+  Python or nested quotes through `ssh "..."`: each quoting mistake costs a round trip of GPU time.
+
 ### 1. Estimate (read-only)
 
 ```
@@ -62,7 +75,9 @@ the quote: GPU, $/h, stock level, max cost, estimated download.
 MONI status --json
 ```
 
-Take `ssh_host`, `ssh_port`, `ssh_user` of the pod (its entry in `"rows"`). Then `ssh -p <port> <user>@<host>`.
+Take `ssh_host`, `ssh_port`, `ssh_user` of the pod (its entry in `"rows"`). Since 0.2.1 `this_session` is decided
+against `CLAUDE_CODE_SESSION_ID` when `--session` is not given (same as `/moni-pod:gpu-stop`'s `*`); the JSON's
+`session_id` shows which id was used. Then `ssh -p <port> <user>@<host>`.
 The model is downloaded to `/workspace/models/<org>/<repo>` in the background from container start.
 
 ### 4. Download progress
@@ -141,6 +156,43 @@ Model notes:
   GPU, e.g. A40, A6000, RTX 4090); without it the README warns the output can be a static glitch sound. Note the
   seconds of audio and steps in the note (defaults: SFX 7 s, small music 120 s, medium 180 s). `estimate` scales
   the README's H200 times (steps and method not stated) to other GPUs - your measurement replaces them.
+- **Libraries that re-download into the HF cache** (found in dogfood #9 with Stable Audio 3.0): some loaders take a
+  model *name* and fetch it from the Hub into `~/.cache/huggingface` themselves - `StableAudioModel.from_pretrained()`
+  ignores the files moni-pod already put in `/workspace/models/...`. A hidden second download bills GPU time and
+  container disk. The fix used in #9: set `HF_HUB_OFFLINE=1` **before** importing the library, so any Hub download
+  fails loudly instead of running, and redirect the library's own path lookups to the prefetch directory. For
+  stable-audio-3 (as of the version used in #9) that is `ModelConfig.resolve` (model config + checkpoint) and the
+  T5Gemma text encoder (`T5GemmaConditioner`, which also takes a `model_path`):
+
+  ```python
+  import os
+  os.environ["HF_HUB_OFFLINE"] = "1"          # before any HF import: a download now raises instead of billing
+  import stable_audio_3.model_configs as mc
+  from stable_audio_3.models import conditioners as C
+  from stable_audio_3 import StableAudioModel
+
+  ROOT = "/workspace/models/"                  # where --model put the files
+
+  def _local(self):                            # model config + checkpoint from the prefetch directory
+      d = ROOT + self.repo_id
+      return d + "/" + self.config_path, d + "/" + self.ckpt_path
+  mc.ModelConfig.resolve = _local
+
+  _orig = C.T5GemmaConditioner.__init__
+  def _init(self, *a, **k):                    # text encoder: local folder instead of repo_id + subfolder
+      rid, sub = k.get("repo_id"), k.get("subfolder")
+      if rid and sub and os.path.isdir(ROOT + rid + "/" + sub):
+          k.update(model_path=ROOT + rid + "/" + sub, repo_id=None, subfolder=None)
+      _orig(self, *a, **k)
+  C.T5GemmaConditioner.__init__ = _init
+
+  model = StableAudioModel.from_pretrained("small-sfx")   # now loads only from /workspace/models
+  ```
+
+  These are internal names and can change between versions: read the library's loader before the session (step 0)
+  and check that the first load with `HF_HUB_OFFLINE=1` succeeds. For other libraries, look for an option that takes
+  a local path (`from_pretrained("/workspace/models/<org>/<repo>")` in diffusers and transformers) before patching
+  anything. (Technique from the dogfood #9 session, https://github.com/reddol18/moni_pod/issues/9.)
 - **Stable Audio Open 1.0** (diffusers, not used by #9 any more): `StableAudioPipeline` from
   `/workspace/models/stabilityai/stable-audio-open-1.0`; the model card example uses `num_inference_steps=200`,
   `audio_end_in_s=10.0`. Note steps and length.
@@ -165,6 +217,17 @@ If you download a model by hand (issue 10 session A, baseline), time it and reco
 
 `scp -P <port> -r <user>@<host>:/workspace/out ./out` (or `rsync`). Check the files locally. Count generated vs usable
 results with the user (counts only).
+
+For audio, copy compressed listening copies, not the WAVs: in dogfood #9 a 120 s 44.1 kHz stereo WAV was 21 MB and
+the same clip as MP3 1.9 MB. On the pod (`apt-get install -y ffmpeg` if it is missing):
+
+```
+mkdir -p /workspace/out_mp3
+for f in /workspace/out/*.wav; do ffmpeg -loglevel error -y -i "$f" -b:a 192k "/workspace/out_mp3/$(basename "${f%.wav}").mp3"; done
+```
+
+then `scp -r` the `out_mp3` folder. Copy a WAV only when it is needed (the clips the user keeps for editing or the
+final build), and do that before the user deletes the pod.
 
 ### 7. Ask the user to stop
 
@@ -215,7 +278,11 @@ s=$(date +%s); hf download stabilityai/stable-audio-3-medium --local-dir /worksp
   --include "model.safetensors" "model_config.json" "t5gemma-b-b-ul2/*" "LICENSE.md" "LICENSE_GEMMA.md" "NOTICE"; echo $(( $(date +%s) - s ))
 ```
 
-(`HF_TOKEN` is already set in the pod from `--hf-secret`; `du -s --block-size=1G` or the repo sizes above give the
+(`HF_TOKEN` from `--hf-secret` lives only in the container's own environment, not in SSH shells. Since 0.2.1 the
+prefetch also saves it, once, in `~/.cache/huggingface/token` (mode 600) - the file `hf` and `huggingface_hub` read
+when `HF_TOKEN` is not set - so this works from SSH as is. On a pod started with 0.2.0, set it for the current shell
+only, without printing it: `export HF_TOKEN="$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^HF_TOKEN=//p')"` - and
+do not run `env`/`printenv` in that shell afterwards. `du -s --block-size=1G` or the repo sizes above give the
 size). Then record it yourself - `prefetch-status` only records the `--model` downloads:
 `MONI timing add --phase download --seconds S --gb 10.45 --model stabilityai/stable-audio-3-medium --pod <pod id> --note "manual, 2nd model in pod"`.
 Use `--volume 30` so all three (3.49 + 3.49 + 10.45 GB) fit. Record each model's startup and generate timings under

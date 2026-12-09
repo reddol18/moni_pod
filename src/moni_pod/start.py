@@ -373,7 +373,8 @@ def _plan_prefetch(spec: Spec, model_files, rate_per_hr: float, disk_gb: int, vo
         _check_secret(spec.hf_secret, secret_names, problems, warnings)
         warnings.append(f"HF token: the pod env gets the reference {{{{ RUNPOD_SECRET_{spec.hf_secret} }}}}, which "
                         "RunPod fills in at boot (documented for pod env; not yet verified for API-created pods). "
-                        "If the download fails with 401/403, check the secret name.")
+                        "If the download fails with 401/403, check the secret name. The pod also saves it for SSH "
+                        "shells in ~/.cache/huggingface/token (mode 600, never printed).")
     if dl_sec > ttl_sec:
         warnings.append(f"the estimated download ({dl_sec / 60:.0f} min"
                         + (" for all models" if len(per) > 1 else "") + ") is longer than the max run time; "

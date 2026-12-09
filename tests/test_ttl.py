@@ -152,6 +152,69 @@ def test_prefetch_script_writes_status(tmp_path):
     assert st["bytes"] >= 1000 and st["bytes"] < 1050 + 200  # .cache excluded (status file itself may count)
 
 
+FAKE_HF = "hf_FAKEfakeFAKEfake0123456789"  # not a real token
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_prefetch_saves_hf_token_for_ssh_shells_never_prints_it(tmp_path):
+    """Issue 15.1: with HF_TOKEN in the container env, the in-pod script writes it once to the login user's
+    Hugging Face token file (where SSH shells' huggingface_hub / hf CLI look) - never to stdout, the log or the
+    status JSON, and never over an existing token file."""
+    import json
+    import stat
+    import sys
+    from moni_pod import prefetch
+    bindir, lib = _fake_hf(tmp_path)
+    home = tmp_path / "root"
+    home.mkdir()
+    pf_env = prefetch.env("org/a", None, root=(tmp_path / "models").as_posix(), hf_secret="hf_read")
+    pf_env["HF_TOKEN"] = FAKE_HF  # what RunPod substitutes for {{ RUNPOD_SECRET_hf_read }} at boot
+    env = dict(os.environ, **pf_env, HOME=home.as_posix(), PYTHONPATH=lib.as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    env.pop("HF_HOME", None)
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    tf = home / ".cache" / "huggingface" / "token"
+    assert tf.read_text() == FAKE_HF  # no newline: huggingface_hub strips it anyway
+    if sys.platform != "win32":  # Git for Windows' sh cannot express POSIX modes
+        assert stat.S_IMODE(tf.stat().st_mode) == 0o600
+    assert "token saved for SSH shells" in proc.stdout
+    st = (tmp_path / "models" / "org" / "a" / ".moni_pod_prefetch.json").read_text()
+    for text in (proc.stdout, proc.stderr, st):
+        assert FAKE_HF not in text
+    assert json.loads(st)["state"] == "done"
+    # a second run (e.g. after a restart) or a token the user put there by hand is never overwritten
+    tf.write_text("user-own-token")
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert tf.read_text() == "user-own-token" and "left as is" in proc.stdout and FAKE_HF not in proc.stdout
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_prefetch_without_token_writes_no_token_file(tmp_path):
+    from moni_pod import prefetch
+    bindir, lib = _fake_hf(tmp_path)
+    home = tmp_path / "root"
+    home.mkdir()
+    env = dict(os.environ, **prefetch.env("org/a", None, root=(tmp_path / "models").as_posix()),
+               HOME=home.as_posix(), PYTHONPATH=lib.as_posix(),
+               PATH=os.pathsep.join([bindir.as_posix(), os.path.dirname(SH), os.environ["PATH"]]))
+    env.pop("HF_TOKEN", None)
+    proc = subprocess.run([SH, "-c", 'eval "$MONI_POD_PREFETCH_SCRIPT"'], env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (home / ".cache" / "huggingface" / "token").exists()
+
+
+def test_hf_token_never_in_script_text_or_command_lines():
+    from moni_pod import prefetch
+    # the token reaches the file through the shell builtin printf from the env, never as a literal or an argv of
+    # an external program (echo/tee/cat would also be builtins or read stdin, but none is used for it)
+    assert "printf '%s' \"$HF_TOKEN\" >" in prefetch.PREFETCH_SH
+    assert "echo \"$HF_TOKEN" not in prefetch.PREFETCH_SH and "login(" not in prefetch.PREFETCH_SH
+
+
 def _fake_hf(tmp_path, slow_repo_suffix=None, slow_sec=0):
     """Fake `uv` (runs this test's python) and fake huggingface_hub; a repo ending in `slow_repo_suffix` sleeps."""
     import sys

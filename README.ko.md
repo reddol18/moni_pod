@@ -130,6 +130,25 @@ Claude 프로젝트 폴더.
 
 ## 변경 내역
 
+**0.2.1** (2026-12-09) — 첫 실사용 세션([이슈 9](https://github.com/reddol18/moni_pod/issues/9))의 후속 수정
+([이슈 14](https://github.com/reddol18/moni_pod/issues/14), [이슈 15](https://github.com/reddol18/moni_pod/issues/15)):
+
+- `--session` 없이 실행한 `moni-pod status`도 `CLAUDE_CODE_SESSION_ID`(Claude Code가 셸 도구에 넣어 주는 값)로
+  이 세션의 Pod를 표시합니다. 그래서 `status --json`과 `/moni-pod:gpu-stop` 목록이 같은 판단을 내립니다. JSON에는
+  판단에 쓴 `session_id`가 나옵니다.
+- Modal 잠금은 실제로 실행되는 부분만 봅니다. 따옴표 문자열, here-string, heredoc 안에 Modal 명령이 적혀 있을 뿐인
+  경우(`gh issue comment --body @'...'@`, `git commit -m "..."`)는 더 이상 거부하거나 묻지 않습니다. `python -c`,
+  `bash -c`, `ssh host "..."`에 넘긴 코드나 인터프리터로 파이프한 코드는 그대로 검사합니다. RunPod 규칙은 바뀌지 않았습니다.
+- `reconcile` / `stop`은 청구 내역을 Pod의 생존 기간 전체에 걸쳐 일 단위로 조회합니다(이전에는 최근 31일만). RunPod의
+  응답이 그 기간을 덮지 못하면 "no charge" 대신 "billing outside the lookup window"라고 표시합니다. 이미 마감된
+  기록은 다시 열지 않습니다.
+- `--hf-secret`: Pod가 토큰을 SSH 셸용으로 `~/.cache/huggingface/token`(권한 600)에도 저장합니다. 출력·로그에는
+  남기지 않습니다(ADR-0010 결정 13).
+- `estimate` 속도 표에 RTX 3070, 3080, 3080 Ti, 3090, 3090 Ti, 4070 Ti, 4080, 5080, RTX A4000, A4500, V100 SXM2,
+  H100 NVL, H200 NVL, B200, B300 추가. 모두 NVIDIA 백서·데이터시트 수치이며 출처는 `assumptions.py`에 있습니다.
+- 실사용 가이드: Pod를 켜기 전에 스크립트 시험하기, `HF_HUB_OFFLINE=1`로 미리 받은 폴더에서 불러오기
+  (stable-audio-3 예시), WAV 대신 MP3 청취용 사본 가져오기.
+
 **0.2.0** (2026-12-09) — 결과물당 비용과 모델 미리 받기 (아직 실제 Pod로 측정하지 않음. 실사용 세션
 [이슈 9](https://github.com/reddol18/moni_pod/issues/9), [이슈 10](https://github.com/reddol18/moni_pod/issues/10)에서
 측정 예정, [`docs/dogfood-guide.md`](docs/dogfood-guide.md) 참고):

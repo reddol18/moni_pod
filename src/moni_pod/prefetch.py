@@ -146,7 +146,22 @@ put(state="done", model=repo, started=t0, download_started=t1, finished=t2, byte
 # huggingface_hub >= 0.32 pulls in hf_xet by itself (no extra needed); HF_XET_HIGH_PERFORMANCE=1 in the env is its
 # fast mode. hf_transfer is deprecated and unused. A failed model does not stop the next one; the exit code is 1 if
 # any model failed. Each model's `started` is when its turn began, so `download_sec` never includes an earlier model.
+# Issue 15 (ADR-0010 decision 13): with a token in the env (--hf-secret), it is first written once to the Hugging Face
+# token file of the login user (~/.cache/huggingface/token, mode 600, created under umask 077), where huggingface_hub
+# and the `hf` CLI look when HF_TOKEN is not set - so SSH shells, which do not get the container env, can download
+# gated models. `printf` is a shell builtin (no process command line); an existing token file is never overwritten;
+# the token is never echoed, logged or put in the status JSON.
 PREFETCH_SH = r"""
+if [ -n "${HF_TOKEN:-}" ]; then
+  hf_tf="${HOME:-/root}/.cache/huggingface/token"
+  if [ -s "$hf_tf" ]; then
+    echo "moni_pod: $hf_tf already exists; left as is"
+  else
+    ( umask 077; mkdir -p "$(dirname "$hf_tf")" && printf '%s' "$HF_TOKEN" > "$hf_tf" && chmod 600 "$hf_tf" ) \
+      && echo "moni_pod: HF token saved for SSH shells in $hf_tf (mode 600)" \
+      || echo "moni_pod: could not save the HF token file for SSH shells"
+  fi
+fi
 models="${MONI_POD_MODELS:-}"
 if [ -z "$models" ]; then
   models="${MONI_POD_MODEL:?}|${MONI_POD_MODEL_DIR:?}|${MONI_POD_PREFETCH_STATUS:?}"

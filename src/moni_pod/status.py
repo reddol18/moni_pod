@@ -52,6 +52,7 @@ class StatusReport:
     errors: list[str] = field(default_factory=list)
     expected_spend_per_hr: float = 0.0  # what RunPod's currentSpendPerHr should show for these pods
     account: dict | None = None  # RunPod clientBalance / currentSpendPerHr / spendLimit
+    session_id: str | None = None  # the id `this_session` was decided against (issue 14); None = unknown
 
     @property
     def running(self) -> list[PodRow]:
@@ -215,7 +216,8 @@ def build(now: datetime, ledger_pods: dict[str, PodRecord], live_pods: list[dict
             expected += r.rate_per_hr + (rec.running_disk_per_hr if rec else 0.0)
         else:
             expected += r.stopped_disk_per_hr
-    return StatusReport(now=now.isoformat(timespec="seconds"), rows=rows, expected_spend_per_hr=round(expected, 4))
+    return StatusReport(now=now.isoformat(timespec="seconds"), rows=rows, expected_spend_per_hr=round(expected, 4),
+                        session_id=session_id or None)
 
 
 def _dur(sec: int | None) -> str:
@@ -269,5 +271,7 @@ def render_text(rep: StatusReport) -> str:
             out.append(f"{'':4}- {n}")
     out.append("")
     out.append("* this session  + created by moni_pod  d = stopped-disk $/h.  Estimates; final figure comes from RunPod billing.")
+    if not rep.session_id and any(r.managed for r in rep.rows):
+        out.append("(session id unknown - `*` cannot be shown; pass --session or run inside Claude Code)")
     out.append(NETWORK_VOLUME_NOTE)
     return "\n".join(out)

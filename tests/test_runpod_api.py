@@ -49,6 +49,23 @@ def test_billing_params():
     assert "startTime" not in url
 
 
+def test_billing_window_params_and_cursor_followed():
+    t = FakeTransport([
+        (200, {"records": [{"podId": "p1", "totalAmount": 1.0}], "metadata": {"query": {"startTime": "x"}},
+               "pagination": {"hasNextPage": True, "nextCursor": "c2"}}),
+        (200, {"records": [{"podId": "p1", "totalAmount": 2.0}], "pagination": {"hasNextPage": False}}),
+    ])
+    resp = RunPodClient(FAKE_KEY, transport=t).pod_billing(
+        pod_id="p1", bucket_size="day", start_time="2026-10-02T00:00:00Z", end_time="2026-10-04T00:00:00Z")
+    url = t.calls[0][1]
+    for part in ("bucketSize=day", "startTime=2026-10-02T00%3A00%3A00Z", "endTime=2026-10-04T00%3A00%3A00Z"):
+        assert part in url
+    assert "lastN" not in url and "cursor=c2" in t.calls[1][1]
+    assert [r["totalAmount"] for r in resp["records"]] == [1.0, 2.0] and resp["metadata"]["query"]["startTime"] == "x"
+    with pytest.raises(ValueError):
+        RunPodClient(FAKE_KEY, transport=t).pod_billing(last_n=3, start_time="a", end_time="b")
+
+
 def test_error_is_raised_and_key_redacted():
     t = FakeTransport([(401, f"invalid token {FAKE_KEY}")])
     with pytest.raises(RunPodError) as ei:

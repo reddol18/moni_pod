@@ -9,20 +9,25 @@
   (a) billed ≥ SETTLE_RATIO × estimate, or (b) SETTLE_MAX_HOURS passed since deletion — then it closes
   with a warning if billing is missing or still short. Until then the billed figure is provisional and
   `moni-pod reconcile` updates it.
+- Issue 14: billing is read over the pod's own lifetime (`billing_window`, daily buckets), not the last 31 days; when
+  RunPod answers for a shorter window than asked, a missing charge is reported as "billing outside the lookup
+  window", never as "no charge". Already closed records are never reopened (reconcile skips them).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from . import cost, guard
-from .ledger import EXITED, RUNNING, TERMINATED, Ledger, PodRecord, parse_iso, utcnow
+from .ledger import EXITED, RUNNING, TERMINATED, Ledger, PodRecord, parse_iso, to_iso, utcnow
 from .runpod_api import RunPodClient, RunPodError
 
 
 SETTLE_RATIO = 0.95  # billing has caught up with the estimate
 SETTLE_MAX_HOURS = 24.0  # safety cap: close anyway, with a warning
+OUTSIDE_WINDOW = ("billing outside the lookup window (RunPod answered for a shorter range than the pod's lifetime "
+                  "from {start}) - not a $0 charge; check the RunPod console billing page")
 
 
 class StopRefused(RuntimeError):
@@ -42,18 +47,41 @@ class Settlement:
     note: str
 
 
+def billing_window(rec: PodRecord, now: datetime) -> tuple[datetime, datetime]:
+    """Issue 14: the pod's own lifetime, in whole UTC days: [midnight of creation (or first run), midnight after
+    deletion (or now)). The old query (`lastN=744` hourly buckets = the last 31 days) missed every pod older than
+    that. Daily buckets keep the answer small for long-lived pods; RunPod snaps the window to bucket edges anyway."""
+    starts = [d for d in [parse_iso(rec.created_at)] + [parse_iso(r.start) for r in rec.runs] if d]
+    begin = min(starts) if starts else now
+    end = parse_iso(rec.terminated_at) or now
+    day = timedelta(days=1)
+    start = begin.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    stop_ = end.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + day
+    return start, max(stop_, start + day)
+
+
+def _window_covered(resp: dict, start: datetime) -> bool:
+    """False when RunPod answered for a window that starts after the one asked for (an undocumented cap)."""
+    got = parse_iso(((resp.get("metadata") or {}).get("query") or {}).get("startTime"))
+    return got is None or got <= start
+
+
 def settle(rec: PodRecord, client: RunPodClient, now: datetime) -> Settlement:
     est = cost.estimate(rec, now)
     billed = None
     note = ""
+    covered = True
+    start, end = billing_window(rec, now)
     try:
-        resp = client.pod_billing(pod_id=rec.pod_id, bucket_size="hour", last_n=24 * 31)
+        resp = client.pod_billing(pod_id=rec.pod_id, bucket_size="day", start_time=to_iso(start), end_time=to_iso(end))
         billed = cost.billed_total(resp, rec.pod_id)
+        covered = _window_covered(resp, start)
     except (RunPodError, OSError) as e:
         note = f"billing unavailable: {e}"
     if billed == 0:
         billed = None
-        note = note or "RunPod billing not posted yet (it lags; run `moni-pod reconcile` later)"
+        note = note or ("RunPod billing not posted yet (it lags; run `moni-pod reconcile` later)" if covered else
+                        OUTSIDE_WINDOW.format(start=to_iso(start)))
     diff = None if billed is None else round(billed - est.total_usd, 6)
     disk_day = 0.0 if rec.status == TERMINATED else cost.stopped_disk_rate(rec.volume_gb) * 24
     ended = parse_iso(rec.terminated_at)
@@ -62,7 +90,8 @@ def settle(rec: PodRecord, client: RunPodClient, now: datetime) -> Settlement:
     closed = rec.status == TERMINATED and (caught_up or timed_out)
     if closed and not caught_up:
         note = ("WARNING: closed after {:g} h without matching billing - ".format(SETTLE_MAX_HOURS)
-                + ("RunPod shows no charge for this pod" if billed is None else
+                + (("RunPod shows no charge for this pod" if covered else OUTSIDE_WINDOW.format(start=to_iso(start)))
+                   if billed is None else
                    f"billed ${billed:.4f} is {billed / est.total_usd:.0%} of the estimate ${est.total_usd:.4f}"
                    if est.total_usd else f"billed ${billed:.4f}, estimate $0"))
     elif billed is not None and not closed:

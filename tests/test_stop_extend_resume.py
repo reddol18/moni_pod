@@ -140,6 +140,64 @@ def test_settle_just_before_cap_stays_open():
     assert not out[0].closed
 
 
+class WindowedBilling:
+    """Mock of GET /v2/billing/pods that only returns records inside the asked window (issue 14)."""
+
+    def __init__(self, records, served_from=None):
+        self.records, self.served_from, self.calls = records, served_from, []
+
+    def pod_billing(self, **kw):
+        self.calls.append(kw)
+        start = parse_iso(self.served_from) if self.served_from else parse_iso(kw["start_time"])
+        start = max(start, parse_iso(kw["start_time"]))
+        end = parse_iso(kw["end_time"])
+        recs = [r for r in self.records if r["podId"] == kw["pod_id"] and start <= parse_iso(r["startTime"]) < end]
+        return {"records": recs, "metadata": {"query": {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                        "endTime": kw["end_time"], "bucketSize": kw["bucket_size"]}}}
+
+
+def october_pod():
+    # created and deleted in October; reconciled on 9 December (> 31 days later)
+    Ledger().upsert(running(status=TERMINATED, created_at="2026-10-02T21:10:00Z", volume_gb=0,
+                            terminated_at="2026-10-03T01:10:00Z",
+                            runs=[{"start": "2026-10-02T21:10:00Z", "stop": "2026-10-03T01:10:00Z"}]))
+
+
+def test_reconcile_finds_billing_older_than_31_days():
+    october_pod()  # $0.12/h x 4 h = $0.48
+    c = WindowedBilling([{"podId": "pod-test-1", "startTime": "2026-10-02T00:00:00Z", "totalAmount": 0.36},
+                         {"podId": "pod-test-1", "startTime": "2026-10-03T00:00:00Z", "totalAmount": 0.12}])
+    out = stop.reconcile(client=c, now=parse_iso("2026-12-09T09:00:00Z"))
+    kw = c.calls[0]
+    assert kw["bucket_size"] == "day" and kw.get("last_n") is None
+    assert kw["start_time"] == "2026-10-02T00:00:00Z" and kw["end_time"] == "2026-10-04T00:00:00Z"  # pod lifetime
+    assert out[0].billed_usd == pytest.approx(0.48) and out[0].closed and out[0].note == ""
+    assert "no charge" not in out[0].note
+
+
+def test_reconcile_outside_window_is_not_called_no_charge():
+    october_pod()
+    # RunPod answers for a shorter window than asked (e.g. a server-side cap): the October records are not returned.
+    c = WindowedBilling([{"podId": "pod-test-1", "startTime": "2026-10-02T00:00:00Z", "totalAmount": 0.48}],
+                        served_from="2026-11-08T00:00:00Z")
+    out = stop.reconcile(client=c, now=parse_iso("2026-12-09T09:00:00Z"))
+    assert out[0].billed_usd is None and out[0].closed
+    assert "billing outside the lookup window" in out[0].note and "no charge" not in out[0].note
+
+
+def test_reconcile_skips_records_already_closed():
+    october_pod()
+    Ledger().update("pod-test-1", closed=True)  # closed by 0.2.0 as "no charge": left as is, never reopened
+    c = WindowedBilling([{"podId": "pod-test-1", "startTime": "2026-10-02T00:00:00Z", "totalAmount": 0.48}])
+    assert stop.reconcile(client=c, now=parse_iso("2026-12-09T09:00:00Z")) == [] and c.calls == []
+
+
+def test_billing_window_running_pod_ends_after_today():
+    rec = running(created_at="2026-12-08T23:30:00Z", runs=[{"start": "2026-12-08T23:30:00Z"}])
+    s, e = stop.billing_window(rec, parse_iso("2026-12-09T09:00:00Z"))
+    assert (s.isoformat(), e.isoformat()) == ("2026-12-08T00:00:00+00:00", "2026-12-10T00:00:00+00:00")
+
+
 def test_stopped_pod_never_closes():
     Ledger().upsert(running(status=EXITED, runs=[{"start": "2026-10-06T10:00:00Z", "stop": "2026-10-06T10:30:00Z"}]))
     out = stop.reconcile(client=FakeClient(billed=1.0), now=parse_iso("2026-10-09T00:00:00Z"))

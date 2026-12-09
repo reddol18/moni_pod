@@ -335,6 +335,73 @@ def test_modal_reads_and_stop_pass(cmd, tool):
     assert shell(cmd, tool=tool) is None
 
 
+# ---- issue 14.2: only the text that runs is matched ----------------------------------------
+# The dogfood #9 false positive: an issue comment whose here-string body mentioned the volume delete subcommand.
+ISSUE_COMMENT_PS = ("gh issue comment 9 --body @'\nFindings:\n- `modal volume rm outputs /x` must stay locked\n"
+                    "- `modal run job.py` asks; `modal token new` and `cat ~/.modal.toml` are denied\n"
+                    "- inline `import modal; f.remote(1)` asks too\n'@")
+MODAL_TEXT_ONLY = [
+    ISSUE_COMMENT_PS,
+    "gh issue comment 9 --body @\"\nmodal volume delete outputs, modal deploy app.py\n\"@",
+    "git commit -m \"docs: explain that modal volume rm is denied and modal run asks\"",
+    "git commit -m 'fix: modal token new is denied; rm ~/.modal.toml too'",
+    "gh issue create --title \"Modal lock\" --body \"modal shell app.py and modal launch are asked\"",
+    "gh issue comment 9 --body-file - <<'EOF'\nmodal volume rm outputs /x\nmodal run job.py\nEOF",
+    "cat > notes.md <<EOF\nimport modal\nf.remote(1)\nmodal deploy app.py\nEOF",
+    "Set-Content README.md @'\nRun `modal run job.py` yourself. Never `modal volume rm`.\n'@",
+    "echo \"python -m modal run x.py is asked\" >> notes.txt",
+    "gh pr create --title t --body \"see ~/.modal.toml handling: never cat ~/.modal.toml\"",
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", MODAL_TEXT_ONLY)
+def test_modal_words_in_quoted_text_pass(cmd, tool):
+    assert shell(cmd, tool=tool) is None
+
+
+MODAL_STILL_CAUGHT = [  # (command, decision): real commands next to, around or inside executed quotes
+    (ISSUE_COMMENT_PS + "; modal volume rm outputs /x", "deny"),
+    ("git commit -m 'modal run is asked' && modal run job.py", "ask"),
+    ("gh issue comment 9 --body-file - <<'EOF'\nmodal run x\nEOF\nmodal deploy app.py", "ask"),
+    ("bash -c \"modal volume rm outputs /x\"", "deny"),
+    ("bash -lc 'cd proj && modal run job.py'", "ask"),
+    ("pwsh -Command \"modal deploy app.py\"", "ask"),
+    ("cmd /c \"modal run job.py\"", "ask"),
+    ("ssh me@host \"modal run job.py\"", "ask"),
+    ("python - <<'EOF'\nimport modal\nf.remote(1)\nEOF", "ask"),
+    ("ssh me@host bash <<EOF\nmodal volume rm v /x\nEOF", "deny"),
+    ("echo \"$(modal run job.py)\"", "ask"),
+    ("Get-Content \"C:\\Users\\Some One\\.modal.toml\"", "deny"),
+    ("cat \"$HOME/.modal.toml\"", "deny"),
+    ("echo it's done; modal run job.py", "ask"),  # unbalanced apostrophe: rest kept as is
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd,expected", MODAL_STILL_CAUGHT)
+def test_real_modal_commands_still_caught(cmd, expected, tool):
+    assert decision(shell(cmd, tool=tool)) == expected
+
+
+def test_executed_text_blanks_only_inert_text():
+    assert lock.executed_text("git commit -m \"modal run x\" && ls") == "git commit -m \"\" && ls"
+    assert lock.executed_text(ISSUE_COMMENT_PS) == "gh issue comment 9 --body ''"
+    assert lock.executed_text("python -c \"import modal\"") == "python -c \"import modal\""
+    assert lock.executed_text("Test-Path \"$HOME\\.modal.toml\"") == "Test-Path \"$HOME\\.modal.toml\""
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("cmd", [  # the RunPod rules still see the raw command (no weaker than 0.2.0)
+    "curl -X POST https://rest.runpod.io/v1/pods -d '{\"gpuTypeIds\": [\"NVIDIA A40\"]}'",
+    "curl -X POST \"https://rest.runpod.io/v1/pods/abc/start\"",
+    "bash -c \"runpodctl create pod --gpuType 'NVIDIA A40'\"",
+    "git commit -m 'x' && runpodctl remove pod abc",
+])
+def test_runpod_rules_unchanged_by_quote_stripping(cmd, tool):
+    assert decision(shell(cmd, tool=tool)) == "deny"
+
+
 def test_modal_ask_and_moni_pod_spend_in_one_command():
     out = shell(f"{MONI} start --session sess-A --cpu cpu3c && modal run x.py")
     assert decision(out) == "deny"  # no token: the deny wins over the ask
