@@ -553,3 +553,99 @@ def test_cli_estimate(isolated_home, capsys):
     assert "data center EU-RO-1" in capsys.readouterr().out
     assert cli.cmd_estimate(cli.build_parser().parse_args(["estimate"])) == 0  # lists workloads, no client needed
     assert "video-wan21-i2v-14b-720p" in capsys.readouterr().out
+
+
+# ---- precision: no bf16 GPUs for bf16 workloads (issue 19) ---------------------------------
+
+V100 = "Tesla V100-SXM2-16GB"
+BF_OFFERS = [offer(V100, 16, community=0.23), offer(R4090, 24, community=0.70), offer(ODD, 24, community=0.30)]
+BF_SPR = {V100: 10, R4090: 10, ODD: 10}
+
+
+def _bf_workload(**extra):
+    return A.workload_from_dict({"id": "img-bf", "unit": "image", "min_vram_gb": 13, "model_gb": 10,
+                                 "startup_sec": 60, "sec_per_result": BF_SPR, **extra}, "test")
+
+
+def test_bf16_workload_does_not_recommend_v100_and_shows_reason():
+    w = _bf_workload()  # no dtype in the file: default bf16
+    assert w.dtype == "bf16" and w.needs_bf16
+    e = build(w=w, offers=BF_OFFERS)
+    v = row(e, V100)
+    assert "no bf16 (Volta)" in v.reasons and not v.eligible and v.bf16 == "no"
+    assert e.recommended is not None and e.recommended.gpu != V100
+    assert not any(V100 in n and "cheapest" in n for n in e.notes)  # not offered as the cheapest option either
+    text = estimate.render(e)
+    v_line = next(line for line in text.splitlines() if line[1:].startswith(V100))
+    assert "no bf16 (Volta)" in v_line and not v_line.startswith(">")
+    d = e.to_dict()
+    vd = next(r for r in d["rows"] if r["gpu"] == V100)
+    assert "no bf16 (Volta)" in vd["reasons"] and vd["bf16_support"] == "no" and vd["eligible"] is False
+    assert d["workload"]["dtype"] == "bf16"
+
+
+def test_bf16_unknown_gpu_is_not_excluded():
+    e = build(w=_bf_workload(), offers=BF_OFFERS)
+    odd = row(e, ODD)
+    assert odd.bf16 == "unknown" and odd.eligible and "bf16 support unknown" in odd.remarks
+    assert e.recommended.gpu == ODD  # cheapest eligible: $0.30/h beats the 4090
+    odd_line = next(line for line in estimate.render(e).splitlines() if line[1:].startswith(ODD))
+    assert "bf16 support unknown" in odd_line
+
+
+def test_fp16_override_workload_keeps_v100():
+    w = _bf_workload(dtype="fp16")
+    assert not w.needs_bf16
+    e = build(w=w, offers=BF_OFFERS)
+    v = row(e, V100)
+    assert v.eligible and v.bf16 is None and e.recommended.gpu == V100
+    assert not any("bf16" in n for n in e.notes)
+
+
+def test_dtype_read_from_workloads_json(isolated_home):
+    isolated_home.mkdir(parents=True, exist_ok=True)
+    (isolated_home / "workloads.json").write_text(json.dumps({"workloads": [
+        {"id": "image-flux2-klein-4b-1024", "min_vram_gb": 13, "dtype": "fp16"}]}))
+    ws = A.load_workloads(isolated_home)
+    assert ws["image-flux2-klein-4b-1024"].dtype == "fp16"
+    assert ws["image-flux-dev-1024"].dtype == "bf16"
+
+
+def test_builtin_workloads_state_precision_with_source():
+    for w in A.BUILTIN.values():
+        assert w.dtype in ("bf16", "fp16", "fp32") and w.dtype_source, w.id
+    assert A.BUILTIN["image-flux2-klein-4b-1024"].needs_bf16
+
+
+@pytest.mark.parametrize("gpu,status,arch", [
+    ("Tesla V100-SXM2-16GB", "no", "Volta"), ("Tesla V100-PCIE-16GB", "no", "Volta"),
+    ("Tesla T4", "no", "Turing"), ("NVIDIA GeForce RTX 2080 Ti", "no", "Turing"),
+    ("Quadro RTX 6000", "no", "Turing"), ("Tesla P100-PCIE-16GB", "no", "Pascal"),
+    ("NVIDIA GeForce RTX 3090", "yes", "Ampere"), ("NVIDIA RTX A4000", "yes", "Ampere"),
+    ("NVIDIA A40", "yes", "Ampere"), ("NVIDIA A100-SXM4-80GB", "yes", "Ampere"), ("NVIDIA A30", "yes", "Ampere"),
+    ("NVIDIA GeForce RTX 4090", "yes", "Ada"), ("NVIDIA RTX 2000 Ada Generation", "yes", "Ada"),
+    ("NVIDIA L4", "yes", "Ada"), ("NVIDIA L40S", "yes", "Ada"), ("NVIDIA H100 80GB HBM3", "yes", "Hopper"),
+    ("NVIDIA H200 NVL", "yes", "Hopper"), ("NVIDIA GeForce RTX 5090", "yes", "Blackwell"),
+    ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "yes", "Blackwell"), ("NVIDIA B300 SXM6 AC", "yes", "Blackwell"),
+    ("AMD Instinct MI300X OAM", "yes", "CDNA3"), ("AMD Instinct MI350 OAM", "yes", "CDNA4"),
+    ("A10", "yes", "Ampere"), ("A100 40GB", "yes", "Ampere"), ("T4", "no", "Turing"),
+    ("Some GPU Not In The Table", "unknown", None),
+])
+def test_bf16_support_table(gpu, status, arch):
+    s = A.bf16_support(gpu)
+    assert (s.status, s.arch) == (status, arch) and s.source
+
+
+def test_every_rule_has_a_source_url():
+    for _, _, _, source in A._BF16_RULES:
+        assert "https://" in source
+
+
+def test_modal_rows_use_bf16_table(monkeypatch):
+    monkeypatch.setattr(A, "MODAL_GPUS", [A.ModalGpu("T4", "T4", A.assumed(0.0001, "test"), A.assumed(16, "test"),
+                                                     "NVIDIA L4")])
+    w = A.workload_from_dict({"id": "img-m", "min_vram_gb": 13, "model_gb": 10, "startup_sec": 60,
+                              "sec_per_result": {L4: 10}}, "test")
+    e = build(w=w, backend="modal")
+    m = row(e, "Modal T4")
+    assert "no bf16 (Turing)" in m.reasons and e.recommended is None

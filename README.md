@@ -134,6 +134,15 @@ These are the known gaps. Each one was found during development and is written u
 
 ## Changes
 
+**0.2.3** (2026-12-14) — fixes [issue 19](https://github.com/reddol18/moni_pod/issues/19):
+
+- `estimate` no longer recommends GPUs without bf16 for bf16 workloads (it picked a Tesla V100 for FLUX.2 [klein]).
+  Workloads state their precision (`dtype`: bf16, fp16 or fp32, with a source; also settable in
+  `~/.moni_pod/workloads.json`, default bf16). For a bf16 workload, Volta, Turing and Pascal GPUs (V100, T4, RTX 20xx,
+  Quadro RTX, Tesla P-series) are excluded from the recommendation and the cheapest-option notes and shown with
+  `no bf16 (Volta)` in the table and `--json`; a GPU no rule matches says `bf16 support unknown` and is not excluded.
+  The architecture table cites the CUDA compute-capability feature table and AMD's ROCm precision-support page.
+
 **0.2.2** (2026-12-14) — from the second dogfood session
 ([issue 10](https://github.com/reddol18/moni_pod/issues/10); fixes
 [issue 17](https://github.com/reddol18/moni_pod/issues/17) and

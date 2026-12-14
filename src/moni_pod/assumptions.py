@@ -10,6 +10,7 @@ Figures checked on 2026-12-09. A figure with no published source says so ("place
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -141,6 +142,54 @@ GPU_TFLOPS: dict[str, Figure] = {
 }
 
 
+# ---- precision: bf16 support by architecture (issue 19) ---------------------------------
+# A bf16 workload on a GPU without bf16 fails, falls back to slow emulation or needs fp16 (other memory and quality
+# profile), so `estimate` excludes those GPUs. Matched on the RunPod GPU id (or Modal GPU name) by architecture.
+# A GPU no rule matches is "unknown": shown with a remark, never excluded. Sources read 2026-12-14:
+_CUDA_CC = ("CUDA Programming Guide, Compute Capabilities, Table 'Feature Support per Compute Capability', row "
+            "'Bfloat16-precision floating-point operations': No for 7.x, Yes for 8.x "
+            "(https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html)")
+_V100_DS = ("V100 datasheet lists FP16 'Tensor Performance' only (https://images.nvidia.com/content/technologies/volta/"
+            "pdf/volta-v100-datasheet-update-us-1165301-r5.pdf)")
+_ROCM_PREC = ("ROCm precision support, matrix cores: bfloat16 supported on CDNA2 (MI210/MI250/MI250X), CDNA3 "
+              "(MI300A/MI300X/MI325X), CDNA4 (MI350X/MI355X) "
+              "(https://rocm.docs.amd.com/en/latest/reference/precision-support.html)")
+
+
+@dataclass(frozen=True)
+class Bf16Support:
+    status: str  # "yes" | "no" | "unknown"
+    arch: str | None  # architecture name, None when unknown
+    source: str
+
+
+# (regex on the lower-cased GPU id, status, architecture, source). First match wins: the newer architectures come
+# first so that e.g. "RTX 2000 Ada Generation" is Ada, not Turing (RTX 20x0).
+_BF16_RULES: list[tuple[str, str, str, str]] = [
+    (r"blackwell|rtx 50\d0|\bb200\b|\bb300\b|gb200|gb300", "yes", "Blackwell", f"compute capability 10.x/12.x; {_CUDA_CC}"),
+    (r"\bh100\b|\bh200\b|gh200", "yes", "Hopper", f"compute capability 9.0; {_CUDA_CC}"),
+    (r"ada generation|rtx \d{4} ada|rtx 40\d0|\bl4\b|\bl40s?\b", "yes", "Ada", f"compute capability 8.9; {_CUDA_CC}"),
+    (r"rtx 30\d0|rtx a\d{4}|\ba10g?\b|\ba16\b|\ba30\b|\ba40\b|\ba100\b", "yes", "Ampere",
+     f"compute capability 8.0/8.6; {_CUDA_CC}"),
+    (r"\bmi2\d\d", "yes", "CDNA2", _ROCM_PREC),
+    (r"\bmi3[0-2]\d", "yes", "CDNA3", _ROCM_PREC),
+    (r"\bmi35\d", "yes", "CDNA4", _ROCM_PREC),
+    (r"\bv100|titan v\b", "no", "Volta", f"compute capability 7.0; {_CUDA_CC}; {_V100_DS}"),
+    (r"\bt4\b|rtx 20\d0|quadro rtx|titan rtx|gtx 16\d0", "no", "Turing", f"compute capability 7.5; {_CUDA_CC}"),
+    (r"tesla p\d|\bp100\b|\bp40\b|\bp4\b|gtx 10\d0|titan x", "no", "Pascal",
+     f"compute capability 6.x, older than 7.x; {_CUDA_CC}"),
+]
+
+
+def bf16_support(gpu: str) -> Bf16Support:
+    """bf16 support of a GPU by its architecture; "unknown" if no rule matches (never a guess)."""
+    name = gpu.lower()
+    for pattern, status, arch, source in _BF16_RULES:
+        if re.search(pattern, name):
+            return Bf16Support(status, arch, source)
+    return Bf16Support("unknown", None, "no architecture rule matches this GPU name")
+
+
 # ---- Modal (ADR-0012 stage 0: static, no account, nothing read from Modal) -------------------
 MODAL_PRICING_URL = "https://modal.com/pricing"
 MODAL_GPU_URL = "https://modal.com/docs/guide/gpu"
@@ -198,6 +247,12 @@ class Workload:
     model_include: tuple[str, ...] | None = None  # allow patterns for --include
     notes: str = ""
     output_mb_per_result: Figure | None = None  # size of one result to copy off the pod (MB); None = unknown
+    dtype: str = "bf16"  # precision the workload runs in: bf16 | fp16 | fp32 (issue 19); bf16 needs a bf16 GPU
+    dtype_source: str = ""  # where the precision comes from
+
+    @property
+    def needs_bf16(self) -> bool:
+        return self.dtype.lower() in ("bf16", "bfloat16")
 
 
 _HF_LISTING = "Hugging Face file listing (https://huggingface.co/api/models/{}?blobs=true, 2026-12-09)"
@@ -234,6 +289,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
                  "(https://pytorch.org/blog/presenting-flux-fast-making-flux-go-brrr-on-h100s/)")},
         notes="gated: needs --hf-secret. Skips the duplicate single-file flux1-dev.safetensors (23.8 GB).",
         output_mb_per_result=_PNG_1024,
+        dtype="bf16", dtype_source=f"bf16 baseline (PyTorch flux-fast blog above); diffusers FLUX docs ({_FLUX_DOCS})",
     ),
     # Dogfood #10. Model card and BFL's announcement state ~13 GB VRAM but no seconds per image on a named GPU
     # ("sub-second", "under 0.5s on modern hardware"; the chart is GB200 bf16 for unnamed klein variants).
@@ -255,6 +311,8 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
               "'sub-second' claims) - record one with `moni-pod timing add|import`. Dogfood #10 also loads the LoRA "
               "limbicnation/pixel-art-lora (apache-2.0, 0.33 GB); it is not part of this workload.",
         output_mb_per_result=_PNG_1024,
+        dtype="bf16", dtype_source="bf16: the BFL announcement's speed chart is bf16 (https://bfl.ai/blog/"
+                                    "flux2-klein-towards-interactive-visual-intelligence)",
     ),
     Workload(
         id="3d-hunyuan3d2", title="3D: Hunyuan3D-2, shape + texture", unit="mesh",
@@ -268,6 +326,9 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         sec_per_result={},  # no published time: "no data" until measured (issue 10)
         notes="no published seconds per mesh - record one with `moni-pod timing add`.",
         output_mb_per_result=None,  # no published mesh size (GLB with texture): retrieval not counted until measured
+        dtype="fp16", dtype_source="shape pipeline defaults to dtype=torch.float16, variant='fp16' (https://github.com/"
+                                   "Tencent-Hunyuan/Hunyuan3D-2/blob/main/hy3dgen/shapegen/pipelines.py, checked "
+                                   "2026-12-14); texture pipeline dtype not checked",
     ),
     Workload(
         id="video-wan21-i2v-14b-720p", title="Video: Wan2.1 I2V 14B, 720p, 5 s clip", unit="clip",
@@ -281,6 +342,8 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         },
         notes="published times are for 40 steps with model offload on one GPU.",
         output_mb_per_result=None,  # the Wan2.1 README states no output bitrate: retrieval not counted until measured
+        dtype="bf16", dtype_source="param_dtype = t5_dtype = torch.bfloat16 (https://github.com/Wan-Video/Wan2.1/blob/"
+                                   "main/wan/configs/shared_config.py, checked 2026-12-14)",
     ),
     # Issue 9 (audio). No published seconds per track/clip and no VRAM figure for these exact models: the VRAM
     # values are placeholders (tagged assumed, source says so) until the dogfood session measures them.
@@ -300,6 +363,8 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         output_mb_per_result=assumed(1.92, "30 s WAV, 32 kHz mono 16-bit (MusicGen's EnCodec is 32 kHz mono, "
                                            "https://huggingface.co/facebook/musicgen-large) = 0.064 MB/s of audio; "
                                            "a float32 WAV is twice that"),
+        dtype="fp32", dtype_source="weights are F32 and the model card's transformers snippets set no torch_dtype "
+                                   "(https://huggingface.co/facebook/musicgen-large, checked 2026-12-14)",
     ),
     Workload(
         id="sfx-stable-audio-open", title="Sound effect: Stable Audio Open 1.0, <=10 s clip, diffusers",
@@ -318,6 +383,8 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         notes="gated (accept the licence on Hugging Face): needs --hf-secret. For stable-audio-tools instead of "
               "diffusers, include model.safetensors,model_config.json (4.85 GB).",
         output_mb_per_result=_wav_441_stereo(10),
+        dtype="fp16", dtype_source="diffusers example uses torch_dtype=torch.float16 (https://huggingface.co/"
+                                   "stabilityai/stable-audio-open-1.0, checked 2026-12-14)",
     ),
     # Issue 9: Stable Audio 3.0 (what the issue 9 dogfood uses). Peak VRAM and seconds per clip are the official
     # README's H200 figures; the README does not say how the times were measured (steps, warm/cold, what is timed).
@@ -334,6 +401,8 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         notes=f"gated (auto-approved after accepting the licence on Hugging Face): needs --hf-secret. Runs with the "
               f"official stable-audio-3 library ({_SA3}), not diffusers. 44.1 kHz stereo. {extra}".rstrip(),
         output_mb_per_result=out,
+        dtype="bf16", dtype_source=f"not stated in the README ({_SA3}, checked 2026-12-14): bf16 kept as the default "
+                                   "for current models (issue 19) until measured",
     ) for wid, title, unit, repo, gb, size, dur, vram, sec, extra, out in [
         ("sfx-stable-audio-3-small", "Sound effect: Stable Audio 3.0 small SFX, ~7 s clip", "clip",
          "stabilityai/stable-audio-3-small-sfx", 3.49, "small", 30, 1.89, 0.46,
@@ -371,6 +440,8 @@ def workload_from_dict(d: dict, source: str) -> Workload:
         model_include=tuple(d["model_include"]) if d.get("model_include") else None,
         notes=d.get("notes", ""),
         output_mb_per_result=_fig(d.get("output_mb_per_result"), source),
+        dtype=str(d.get("dtype") or "bf16"),
+        dtype_source=d.get("dtype_source") or (source if d.get("dtype") else f"default bf16 ({source} sets no dtype)"),
     )
 
 

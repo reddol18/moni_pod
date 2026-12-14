@@ -14,7 +14,8 @@ Per in-stock GPU (and cloud):
 `--max-wait` is the seconds the user waits per result once the pod is warm; the cold start is shown on its own.
 The recommendation is the lowest total cost among GPUs that fit in VRAM, meet --max-wait and the budget (--budget,
 else moni-pod's session budget - one budget for RunPod and Modal rows alike); the "cheapest per hour" note compares
-on that same basis. When only the budget leaves nothing, the cheapest option and the --budget it needs are shown.
+on that same basis. A bf16 workload also excludes GPUs without bf16 (`no bf16 (Volta)`, issue 19); a GPU whose bf16
+support is unknown stays, with a remark. When only the budget leaves nothing, the cheapest option and the --budget it needs are shown.
 `--backend modal|all` adds rows from the static Modal table (ADR-0012 stage 0): billed per second for cold start +
 N results + one scaledown_window.
 """
@@ -79,10 +80,15 @@ class Row:
     usd_per_result_n: float | None = None  # total_usd / N: cold start spread over the N results
     backend: str = "runpod"  # "runpod" | "modal"
     remarks: list[str] = field(default_factory=list)  # shown, but do not exclude the row
+    bf16: str | None = None  # bf16 workloads only: "yes" | "no" | "unknown" (issue 19); None = not needed
 
     @property
     def eligible(self) -> bool:
         return not self.reasons
+
+    @property
+    def precision_ok(self) -> bool:
+        return self.bf16 != "no"
 
     def to_dict(self) -> dict:
         def f(x: Figure | None):
@@ -95,7 +101,7 @@ class Row:
                 "total_usd": None if self.total_usd is None else round(self.total_usd, 4),
                 "usd_per_result_incl_cold": None if self.usd_per_result_n is None else round(self.usd_per_result_n, 5),
                 "meets_wait": self.meets_wait, "within_budget": self.within_budget, "eligible": self.eligible,
-                "reasons": self.reasons, "backend": self.backend, "remarks": self.remarks}
+                "reasons": self.reasons, "backend": self.backend, "remarks": self.remarks, "bf16_support": self.bf16}
 
 
 @dataclass
@@ -126,6 +132,7 @@ class Estimate:
         w = self.workload
         return {
             "workload": {"id": w.id, "title": w.title, "unit": w.unit, "model": w.model,
+                         "dtype": w.dtype, "dtype_source": w.dtype_source,
                          "model_include": list(w.model_include) if w.model_include else None,
                          "min_vram_gb": {"value": w.min_vram_gb.value, "tag": w.min_vram_gb.tag,
                                          "source": w.min_vram_gb.source},
@@ -154,6 +161,19 @@ class Estimate:
                 "value": round(self.retrieve_mb_per_sec.value, 3), "tag": self.retrieve_mb_per_sec.tag,
                 "source": self.retrieve_mb_per_sec.source},
         }
+
+
+def _precision(workload: A.Workload, gpu: str) -> tuple[str | None, str | None, str | None]:
+    """(bf16 status, exclusion reason, remark) for a bf16 workload on this GPU (issue 19); all None otherwise.
+    A GPU without bf16 is excluded; one whose support is unknown is kept with a remark."""
+    if not workload.needs_bf16:
+        return None, None, None
+    s = A.bf16_support(gpu)
+    if s.status == "no":
+        return "no", f"no bf16 ({s.arch})", None
+    if s.status == "unknown":
+        return "unknown", None, "bf16 support unknown"
+    return "yes", None, None
 
 
 def datacenter_stock(client, datacenter: str) -> dict[str, str]:
@@ -279,9 +299,12 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
             total_usd = rate * total.value / 3600 if total else None
             meets = None if (max_wait is None or spr is None) else spr.value <= max_wait
             within = _within(total_usd, budget, session_budget)
+            bf16, why_prec, remark = _precision(workload, o.id)
             reasons = []
             if not fits:
                 reasons.append(f"VRAM {o.memory_gb} GB < {workload.min_vram_gb.value:g} GB")
+            if why_prec:
+                reasons.append(why_prec)
             if spr is None:
                 reasons.append("no data")
             if meets is False:
@@ -290,7 +313,8 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                 reasons.append(_budget_reason(total_usd, budget, session_budget))
             rows.append(Row(o.id, c, o.memory_gb, rate, level, fits, spr, usd_pr, first, first_min, total,
                             total_usd, meets, within, reasons,
-                            usd_per_result_n=None if total_usd is None else total_usd / count))
+                            usd_per_result_n=None if total_usd is None else total_usd / count,
+                            remarks=[remark] if remark else [], bf16=bf16))
 
     if backend in ("modal", "all"):
         rows += _modal_rows(workload, items, count=count, dl=dl, st=st, max_wait=max_wait, budget=budget,
@@ -301,12 +325,16 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                      "(returned outside the GPU-billed container); no stock data; "
                      "not startable from moni-pod yet (stage 2+, ADR-0012).")
 
-    rows.sort(key=lambda r: (not r.fits, r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
+    rows.sort(key=lambda r: (not (r.fits and r.precision_ok), r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
     eligible = [r for r in rows if r.eligible]
     rec = min(eligible, key=lambda r: (r.total_usd, r.rate_per_hr)) if eligible else None
 
     # Same basis as the recommendation: total cost for N, cold start included (= total / N per result).
-    known = [r for r in rows if r.fits and r.total_usd is not None]
+    # GPUs that cannot run the workload's precision (issue 19) are left out like VRAM shortfalls.
+    known = [r for r in rows if r.fits and r.precision_ok and r.total_usd is not None]
+    if any(not r.precision_ok for r in rows):
+        notes.append(f"{workload.id} runs in {workload.dtype}: GPUs without bf16 (Volta, Turing, Pascal) are "
+                     "excluded; GPUs marked 'bf16 support unknown' are not.")
     lb = ">=" if st is None else ""
     if known:
         cheap_hr = min(known, key=lambda r: (r.rate_per_hr, r.total_usd))
@@ -322,12 +350,13 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     over_budget, needed = None, None
     if rec is None:
         # Rows held back by the budget alone (fit, have a figure, meet --max-wait).
-        only_budget = [r for r in rows if r.reasons and r.within_budget is False and r.fits
+        only_budget = [r for r in rows if r.reasons and r.within_budget is False and r.fits and r.precision_ok
                        and r.sec_per_result is not None and r.meets_wait is not False]
         if not rows:
             notes.append("no GPU in stock" + (f" in {datacenter}" if datacenter else "") + ".")
         elif not known:
-            notes.append(f"no seconds-per-{workload.unit} figure for any in-stock GPU that fits: "
+            notes.append(f"no seconds-per-{workload.unit} figure for any in-stock GPU that fits"
+                         + (" and has bf16" if workload.needs_bf16 else "") + ": "
                          "measure one (issue 9/10) and record it with `moni-pod timing add` or `timing import`.")
         elif only_budget:
             over_budget = min(only_budget, key=lambda r: (r.total_usd, r.rate_per_hr))
@@ -395,11 +424,14 @@ def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count:
         total_usd = rate * (total.value + tail) / 3600 if total else None
         meets = None if (max_wait is None or spr is None) else spr.value <= max_wait
         within = _within(total_usd, budget, session_budget)
+        bf16, why_prec, remark = _precision(workload, g.name)
         reasons = []
         if g.vram_gb is None:
             reasons.append("VRAM not stated in our sources")
         elif not fits:
             reasons.append(f"VRAM {vram} GB < {workload.min_vram_gb.value:g} GB")
+        if why_prec:
+            reasons.append(why_prec)
         if spr is None:
             reasons.append("no data")
         if meets is False:
@@ -409,7 +441,8 @@ def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count:
         out.append(Row(f"Modal {g.name}", "MODAL", vram, rate, None, fits, spr, usd_pr, first, first_min, total,
                        total_usd, meets, within, reasons,
                        usd_per_result_n=None if total_usd is None else total_usd / count, backend="modal",
-                       remarks=["not startable from moni-pod yet (stage 2+)"]))
+                       remarks=["not startable from moni-pod yet (stage 2+)"] + ([remark] if remark else []),
+                       bf16=bf16))
     return out
 
 
@@ -431,7 +464,8 @@ def _dur(sec: float | None) -> str:
 def render(e: Estimate) -> str:
     w = e.workload
     head = [f"Workload: {w.id} - {w.title} (1 result = 1 {w.unit})",
-            f"Need:     >= {w.min_vram_gb.value:g} GB VRAM {w.min_vram_gb.label()}"
+            f"Need:     >= {w.min_vram_gb.value:g} GB VRAM {w.min_vram_gb.label()}, {w.dtype}"
+            + (" (GPU with bf16)" if w.needs_bf16 else "")
             + (f", model {w.model} {w.model_gb.value:g} GB {w.model_gb.label()}" if w.model and w.model_gb else ""),
             f"Count:    {e.count}   mode: {e.mode}"
             + (f"   max wait/result: {e.max_wait:g} s (warm)" if e.max_wait is not None else "")
@@ -465,7 +499,8 @@ def render(e: Estimate) -> str:
         usd_pr = f"{r.usd_per_result:.4f}" if r.usd_per_result is not None else "-"
         stock = "n/a" if r.backend == "modal" else (r.stock or "?")
         vram = f"{r.vram_gb:>3d}G" if r.vram_gb else "   ?"
-        note = "; ".join(r.reasons + (["Modal: not startable yet"] if r.backend == "modal" else []))
+        extra = [m for m in r.remarks if not m.startswith("not startable")]
+        note = "; ".join(r.reasons + extra + (["Modal: not startable yet"] if r.backend == "modal" else []))
         lines.append(f"{mark}{r.gpu[:29]:29s} {r.cloud:9s} {vram} {r.rate_per_hr:>6.2f} "
                      f"{stock:6s} {_t(r.sec_per_result):>10s} {usd_pr:>8s} {per_n:>9s} {first:>8s} {total:>7s} "
                      f"{tusd:>8s}  {note}")
@@ -534,6 +569,7 @@ def render_workloads(ws: dict[str, A.Workload]) -> str:
     lines = ["Workloads (use --workload <id>):"]
     for w in ws.values():
         known = ", ".join(sorted(w.sec_per_result)) or "none yet"
-        lines.append(f"  {w.id:28s} {w.title} | >= {w.min_vram_gb.value:g} GB VRAM | published/set times: {known}")
+        lines.append(f"  {w.id:28s} {w.title} | >= {w.min_vram_gb.value:g} GB VRAM, {w.dtype} | published/set times: "
+                     f"{known}")
     lines.append("Add or override workloads in ~/.moni_pod/workloads.json; record real runs with `moni-pod timing add`.")
     return "\n".join(lines)

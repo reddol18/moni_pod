@@ -130,6 +130,15 @@ Claude 프로젝트 폴더.
 
 ## 변경 내역
 
+**0.2.3** (2026-12-14) — [이슈 19](https://github.com/reddol18/moni_pod/issues/19) 수정:
+
+- `estimate`가 bf16 작업에 bf16을 지원하지 않는 GPU를 더 이상 추천하지 않습니다(FLUX.2 [klein]에 Tesla V100을
+  추천했었음). 작업마다 정밀도(`dtype`: bf16·fp16·fp32, 출처 포함)를 적어 두며 `~/.moni_pod/workloads.json`에서도
+  정할 수 있습니다(기본 bf16). bf16 작업이면 Volta·Turing·Pascal GPU(V100, T4, RTX 20xx, Quadro RTX, Tesla P 계열)를
+  추천과 "가장 싼 선택" 안내에서 빼고, 표와 `--json`에 `no bf16 (Volta)`처럼 이유를 보여 줍니다. 규칙에 없는 GPU는
+  `bf16 support unknown`으로 표시만 하고 빼지 않습니다. 아키텍처 표의 출처는 CUDA compute capability 기능표와 AMD
+  ROCm 정밀도 지원 문서입니다.
+
 **0.2.2** (2026-12-14) — 두 번째 실사용 세션([이슈 10](https://github.com/reddol18/moni_pod/issues/10))의 후속
 ([이슈 17](https://github.com/reddol18/moni_pod/issues/17), [이슈 18](https://github.com/reddol18/moni_pod/issues/18)):
 
