@@ -130,11 +130,18 @@ Claude 프로젝트 폴더.
 
 ## 변경 내역
 
-**Unreleased**
+**0.2.2** (2026-12-14) — 두 번째 실사용 세션([이슈 10](https://github.com/reddol18/moni_pod/issues/10))의 후속
+([이슈 17](https://github.com/reddol18/moni_pod/issues/17), [이슈 18](https://github.com/reddol18/moni_pod/issues/18)):
 
+- `estimate`가 결과물을 Pod에서 내려받는 시간(그동안에도 과금됨)을 셉니다: N × 결과당 MB ÷ MB/s를 총 시간·총
+  비용·`$/res N`에 더하고(RunPod 행, `$/res w`는 그대로), `Retrieve:` 줄에 보여 주며, 총 시간의 25% 이상이면 안내를
+  붙입니다. 작업마다 결과당 출력 크기 가정치가 있습니다(1024 px PNG 1.5 MB, 120초 WAV 21 MB — 실사용 #10·#9 실측).
+  기본 속도는 0.56 MB/s(scp, #10에서 한 번 실측). 새 타이밍 단계 `retrieve`와 `--mb`(`timing add`, `timing import`의
+  `mb`)를 추가했고, 실측 MB/s와 결과당 MB가 가정치를 대신합니다(ADR-0013).
 - `estimate` 작업 `image-flux2-klein-4b-1024` 추가(FLUX.2 [klein] 4B, 1024px, 4 스텝, 게이트 없음. VRAM 13 GB 이상과
-  diffusers 구성 15.98 GB 다운로드는 출처 있음. 공개된 이미지당 시간이 없어 측정 전까지 "no data") —
-  [이슈 10](https://github.com/reddol18/moni_pod/issues/10) 실사용 세션용.
+  diffusers 구성 15.98 GB 다운로드는 출처 있음. 공개된 이미지당 시간이 없어 측정 전까지 "no data").
+- 실사용 가이드: 배치 전에 첫 이미지로 LoRA 확인, FLUX.2 [klein] LoRA 텐서 필터(어텐션·피드포워드 텐서만 로드),
+  실행 폴더에 `pip freeze` 기록, 결과물을 한 아카이브로 묶고 압축 미리보기부터 받기, 내려받기 시간 기록.
 
 **0.2.1** (2026-12-09) — 첫 실사용 세션([이슈 9](https://github.com/reddol18/moni_pod/issues/9))의 후속 수정
 ([이슈 14](https://github.com/reddol18/moni_pod/issues/14), [이슈 15](https://github.com/reddol18/moni_pod/issues/15)):

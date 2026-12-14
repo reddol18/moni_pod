@@ -53,6 +53,80 @@ def test_table_hand_values():
     assert row(e, ODD).sec_per_result is None
 
 
+# ---- retrieval: copying results off the pod (issue 18, ADR-0013) ----------------------------
+
+WR = A.workload_from_dict({"id": "img-ret", "unit": "image", "min_vram_gb": 20, "model_gb": 10, "startup_sec": 60,
+                           "sec_per_result": {L4: 100, R4090: 20}, "output_mb_per_result": 2.8}, "test")
+
+
+def test_retrieval_added_to_total_cost_and_per_n():
+    e = build(w=WR)  # 10 x 2.8 MB / 0.56 MB/s (assumed, dogfood #10) = 50 s
+    assert e.output_mb.value == 2.8 and e.retrieve_mb_per_sec is A.RETRIEVE_MB_PER_SEC
+    assert e.retrieve_sec.value == pytest.approx(50) and e.retrieve_sec.tag == "assumed"
+    g = row(e, R4090)
+    assert g.total_sec.value == pytest.approx(100 + 60 + 10 * 20 + 50)
+    assert g.total_usd == pytest.approx(0.70 * 410 / 3600)
+    assert g.usd_per_result_n == pytest.approx(g.total_usd / 10)
+    assert g.usd_per_result == pytest.approx(0.70 * 20 / 3600)  # $/res w: warm generation only, unchanged
+    assert g.first_result_sec.value == pytest.approx(100 + 60 + 20)  # first result: no retrieval
+    text = estimate.render(e)
+    assert "Retrieve:   10 x 2.8 MB A at 0.56 MB/s A = 50A s" in text
+    assert "cold start and retrieval spread over" in text
+    assert "incl. cold start + retrieval" in text and "(retrieve 50s of 6.8m)" in text
+    assert not any("copying 10" in n for n in e.notes)  # 50 / 410 = 12% < 25%
+    d = e.to_dict()
+    assert d["retrieve_sec"]["value"] == 50 and d["output_mb_per_result"]["value"] == 2.8
+
+
+def test_retrieval_note_when_large_share():
+    w = A.workload_from_dict({"id": "fast", "unit": "image", "min_vram_gb": 20, "startup_sec": 10,
+                              "sec_per_result": {R4090: 2}, "output_mb_per_result": 1.5}, "t")
+    e = build(w=w, offers=[offer(R4090, 24, secure=0.70)], count=37)
+    # 37 x 1.5 / 0.56 = 99.1 s of a 10 + 74 + 99.1 s total = 54%
+    r = e.recommended
+    assert r.total_sec.value == pytest.approx(10 + 74 + 37 * 1.5 / 0.56)
+    msg = next(n for n in e.notes if "off the pod" in n and "copying 37" in n)
+    assert "54% of the total time" in msg and "assumed, dogfood #10 scp" in msg and "one archive" in msg
+
+
+def test_measured_retrieve_speed_and_size_preferred():
+    items = [timings.Timing(phase="retrieve", seconds=50, gpu=A40, workload="img-ret", mb=100, results=20),
+             timings.Timing(phase="retrieve", seconds=10, gpu=L4, mb=40)]  # 2 and 4 MB/s -> median 3
+    assert timings.retrieve_mb_per_sec(items) == (pytest.approx(3.0), 2)
+    e = build(w=WR, items=items)
+    assert e.retrieve_mb_per_sec.tag == "measured" and e.retrieve_mb_per_sec.value == pytest.approx(3.0)
+    assert e.output_mb.tag == "measured" and e.output_mb.value == pytest.approx(5.0)  # 100 MB / 20 results
+    assert e.retrieve_sec.tag == "measured" and e.retrieve_sec.value == pytest.approx(10 * 5 / 3)
+
+
+def test_unknown_output_size_is_not_counted_and_said():
+    e = build()  # W has no output size
+    assert e.retrieve_sec is None and row(e, L4).total_sec.value == pytest.approx(1160)
+    assert any("output size per image not known" in n for n in e.notes)
+    assert "Retrieve:   not counted (output size unknown)" in estimate.render(e)
+
+
+def test_modal_rows_do_not_count_retrieval():
+    e = build(w=WR, offers=[], backend="modal", count=10)
+    m = row(e, "Modal L4")
+    assert m.total_sec.value == pytest.approx(100 + 60 + 10 * 100)  # no retrieval in Modal rows
+    assert any("copying results off is not counted" in n for n in e.notes)
+
+
+def test_builtin_output_sizes_cite_a_source_or_basis():
+    ws = A.BUILTIN
+    assert ws["image-flux2-klein-4b-1024"].output_mb_per_result.value == 1.5
+    assert "dogfood #10" in ws["image-flux2-klein-4b-1024"].output_mb_per_result.source
+    assert ws["music-stable-audio-3-small"].output_mb_per_result.value == 21
+    assert "dogfood #9" in ws["music-stable-audio-3-small"].output_mb_per_result.source
+    assert ws["music-stable-audio-3-medium"].output_mb_per_result.value == pytest.approx(31.75)
+    assert ws["video-wan21-i2v-14b-720p"].output_mb_per_result is None  # no bitrate in a source: no guess
+    for w in ws.values():
+        f = w.output_mb_per_result
+        assert f is None or (f.tag == "assumed" and "http" in f.source)
+    assert A.RETRIEVE_MB_PER_SEC.value == 0.56 and "dogfood #10" in A.RETRIEVE_MB_PER_SEC.source
+
+
 def test_cheapest_hourly_is_not_cheapest_per_result():
     e = build()
     assert e.recommended.gpu == R4090  # $0.0700 total vs $0.1289

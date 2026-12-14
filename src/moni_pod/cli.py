@@ -320,7 +320,8 @@ def cmd_timing(args: argparse.Namespace) -> int:
             print("No timings recorded yet. Add one with `moni-pod timing add`.")
         for t in items:
             what = t.workload or t.model or "-"
-            extra = (f" {t.gb:g} GB" if t.gb else "") + (f" x{t.results}" if t.results > 1 else "") + \
+            extra = (f" {t.gb:g} GB" if t.gb else "") + (f" {t.mb:g} MB" if t.mb else "") + \
+                    (f" x{t.results}" if t.results > 1 else "") + \
                     (" warm" if t.warm else (" cold" if t.phase == "generate" else ""))
             print(f"{t.at} {t.phase:8s} {t.seconds:9.1f}s {t.gpu[:28]:28s} {what}{extra}"
                   + (f"  ({t.note})" if t.note else ""))
@@ -336,7 +337,8 @@ def cmd_timing(args: argparse.Namespace) -> int:
         return 2
     try:
         t = timings.Timing(phase=args.phase, seconds=args.seconds, gpu=gpu, workload=args.workload, model=args.model,
-                           results=args.results, warm=args.warm, gb=args.gb, pod_id=args.pod, note=args.note or "")
+                           results=args.results, warm=args.warm, gb=args.gb, mb=args.mb, pod_id=args.pod,
+                           note=args.note or "")
     except ValueError as e:
         print(f"NOT RECORDED: {e}")
         return 2
@@ -611,20 +613,22 @@ def build_parser() -> argparse.ArgumentParser:
     tm = sub.add_parser("timing", help="record or list measured timings used by estimate (numbers only)")
     tsub = tm.add_subparsers(dest="timing_cmd", required=True)
     ta = tsub.add_parser("add", help="record one measurement")
-    ta.add_argument("--phase", choices=["download", "startup", "generate"], required=True)
+    ta.add_argument("--phase", choices=["download", "startup", "generate", "retrieve"], required=True)
     ta.add_argument("--seconds", type=float, required=True)
     ta.add_argument("--gpu", help="GPU type id (or give --pod)")
     ta.add_argument("--pod", help="moni_pod pod id the run was on (fills --gpu)")
     ta.add_argument("--workload", help="workload id (startup/generate)")
     ta.add_argument("--model", help="Hugging Face repo (download)")
-    ta.add_argument("--results", type=int, default=1, help="results produced in --seconds (generate)")
+    ta.add_argument("--results", type=int, default=1,
+                    help="results produced (generate) or copied off (retrieve) in --seconds")
     ta.add_argument("--warm", action="store_true", help="pod already up and model loaded")
     ta.add_argument("--gb", type=float, help="download size in GB")
+    ta.add_argument("--mb", type=float, help="retrieve: size copied off the pod in MB")
     ta.add_argument("--note", help="short free text, e.g. '1024px 28 steps' - never a prompt")
     ta.add_argument("--strict", action="store_true", help="refuse an unknown workload id instead of warning")
     ti = tsub.add_parser("import", help="record many measurements from a JSON Lines file (all or nothing)")
     ti.add_argument("file", help="one JSON object per line with Timing fields: phase, seconds, results, warm, "
-                                 "workload, gpu, gb, model, note - nothing else")
+                                 "workload, gpu, gb, mb, model, note - nothing else")
     ti.add_argument("--pod", help="moni_pod pod id the runs were on (fills gpu from the ledger)")
     ti.add_argument("--gpu", help="GPU type id for lines without one")
     ti.add_argument("--workload", help="workload id for lines without one")

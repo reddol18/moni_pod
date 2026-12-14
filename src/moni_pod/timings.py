@@ -17,22 +17,23 @@ from .fsutil import file_lock, write_json_atomic
 from .ledger import to_iso, utcnow
 
 SCHEMA_VERSION = 1
-PHASES = ("download", "startup", "generate")
+PHASES = ("download", "startup", "generate", "retrieve")
 
 
 @dataclass
 class Timing:
-    phase: str  # download | startup | generate
+    phase: str  # download | startup | generate | retrieve
     seconds: float
     gpu: str  # GPU type id the run was on
     workload: str | None = None  # workload id (estimate profiles); None for a bare model download
     model: str | None = None  # Hugging Face repo id, for downloads
-    results: int = 1  # generate: results produced in `seconds`
+    results: int = 1  # generate: results produced in `seconds`; retrieve: results copied off in `seconds`
     warm: bool = False  # generate: pod already up and model loaded
     gb: float | None = None  # download: size on disk
     pod_id: str | None = None
     at: str = field(default_factory=lambda: to_iso(utcnow()))
     note: str = ""  # free text from the user, e.g. "1024px 28 steps"; never a prompt
+    mb: float | None = None  # retrieve: size copied off the pod (MB), ADR-0013
 
     def __post_init__(self):
         if self.phase not in PHASES:
@@ -43,7 +44,11 @@ class Timing:
             raise ValueError("results must be >= 1")
         if self.phase == "download" and not self.gb:
             raise ValueError("a download timing needs its size (gb)")
-        if self.phase != "download" and not self.workload:
+        if self.phase == "retrieve" and not self.mb:
+            raise ValueError("a retrieve timing needs its size (mb)")
+        if self.mb is not None and self.mb <= 0:
+            raise ValueError("mb must be positive")
+        if self.phase in ("startup", "generate") and not self.workload:
             raise ValueError("startup and generate timings need a workload id")
 
 
@@ -74,7 +79,7 @@ class Timings:
 # Only these keys may appear in a line: numbers and ids. Anything else (a prompt, an output path, a caption) makes
 # the line - and so the whole file - refused, so content cannot be smuggled into timings.json.
 IMPORT_FIELDS = {"phase": str, "seconds": (int, float), "results": int, "warm": bool, "workload": str, "gpu": str,
-                 "gb": (int, float), "model": str, "note": str}
+                 "gb": (int, float), "mb": (int, float), "model": str, "note": str}
 NOTE_MAX = 120
 
 
@@ -121,7 +126,7 @@ def parse_import(text: str, *, gpu: str | None = None, workload: str | None = No
                               workload=d.get("workload") or workload,
                               model=d.get("model"), results=1 if d.get("results") is None else d["results"],
                               warm=bool(d.get("warm", False)),
-                              gb=d.get("gb"), pod_id=pod_id, note=d.get("note") or ""))
+                              gb=d.get("gb"), mb=d.get("mb"), pod_id=pod_id, note=d.get("note") or ""))
         except (ValueError, TypeError) as e:
             errors.append(f"line {n}: {e}")
     return out, errors
@@ -147,4 +152,17 @@ def startup_sec(items: list[Timing], workload: str) -> tuple[float, int] | None:
 def download_gb_per_sec(items: list[Timing]) -> tuple[float, int] | None:
     """Median download throughput over every measured download (GB/s)."""
     s = [t.gb / t.seconds for t in items if t.phase == "download" and t.gb]
+    return (statistics.median(s), len(s)) if s else None
+
+
+def retrieve_mb_per_sec(items: list[Timing]) -> tuple[float, int] | None:
+    """Median throughput of copying results off the pod over every measured retrieve (MB/s, ADR-0013). Any GPU and
+    workload: it is bound by the network path to the user's machine, not by the GPU."""
+    s = [t.mb / t.seconds for t in items if t.phase == "retrieve" and t.mb]
+    return (statistics.median(s), len(s)) if s else None
+
+
+def retrieve_mb_per_result(items: list[Timing], workload: str) -> tuple[float, int] | None:
+    """Median output size per result (MB) from the retrieve timings of one workload."""
+    s = [t.mb / t.results for t in items if t.phase == "retrieve" and t.mb and t.workload == workload]
     return (statistics.median(s), len(s)) if s else None

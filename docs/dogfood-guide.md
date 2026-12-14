@@ -49,6 +49,15 @@ code and fixing shell quoting inside the pod, not to generating. Before asking f
   and if the library runs on CPU, one tiny job.
 - On the pod, copy the files over with `scp` and run `bash run.sh` (or `nohup bash run.sh &`). Do not type multi-line
   Python or nested quotes through `ssh "..."`: each quoting mistake costs a round trip of GPU time.
+- **Check a LoRA early** (dogfood #10, https://github.com/reddol18/moni_pod/issues/10): a LoRA that loads without an
+  error can still ruin every image. In #10 a pixel-art LoRA on FLUX.2 [klein] 4B turned every image into dark noise,
+  also at scale 0.5 and 512 px, and finding it cost extra pod time. Before the pod, try the LoRA locally (CPU or a
+  small GPU) at low resolution and few steps if the model fits; on the pod, generate **one** image first, copy it off
+  and look at it before starting the batch. The fix for that LoRA is the tensor filter under "Model notes" below.
+- **Record the library versions with each session**: `pip freeze > /workspace/out/pip-freeze.txt` (into the run
+  folder you copy off). With diffusers installed from git main (FLUX.2 [klein] needs it), two sessions a day apart
+  can run different code and give different results or timings; the freeze file shows which version made which
+  results.
 
 ### 1. Estimate (read-only)
 
@@ -193,6 +202,30 @@ Model notes:
   and check that the first load with `HF_HUB_OFFLINE=1` succeeds. For other libraries, look for an option that takes
   a local path (`from_pretrained("/workspace/models/<org>/<repo>")` in diffusers and transformers) before patching
   anything. (Technique from the dogfood #9 session, https://github.com/reddol18/moni_pod/issues/9.)
+- **FLUX.2 [klein] 4B + a LoRA** (workload `image-flux2-klein-4b-1024`; `Flux2KleinPipeline` from diffusers git
+  main, `num_inference_steps=4`, `guidance_scale=1.0`). In dogfood #10 (diffusers 0.44.0.dev0) loading the
+  pixel-art LoRA whole with `pipe.load_lora_weights(<dir>)` gave dark noise. Of its 172 tensors, 12 belong to
+  modulation, `context_embedder`, `x_embedder` and `proj_out`; loading only the 160 attention / feed-forward
+  tensors gave normal images with the style kept. Filter the state dict and pass the dict itself (technique from
+  the dogfood #10 session, https://github.com/reddol18/moni_pod/issues/10; its script also skips `time_guidance`
+  and `norm_out` keys in case a LoRA has them):
+
+  ```python
+  import os
+  import safetensors.torch as st
+
+  LORA = "/workspace/models/<org>/<lora repo>/pytorch_lora_weights.safetensors"
+  raw = st.load_file(LORA)
+  SKIP = ("modulation", "context_embedder", "x_embedder", "time_guidance", "norm_out", "proj_out")
+  lora = {k: v for k, v in raw.items() if not any(s in k for s in SKIP)}   # attention / feed-forward only
+  print(f"LoRA tensors kept {len(lora)} of {len(raw)}")                   # #10: 160 of 172
+  pipe.load_lora_weights(lora, adapter_name="style")
+  pipe.set_adapters(["style"], adapter_weights=[1.0])
+  pipe.to("cuda")
+  ```
+
+  The key names depend on the LoRA and the diffusers version: print the dropped keys once and check that only
+  non-attention layers go. Whether a LoRA needs this is not known in advance - check the first image (step 0).
 - **Stable Audio Open 1.0** (diffusers, not used by #9 any more): `StableAudioPipeline` from
   `/workspace/models/stabilityai/stable-audio-open-1.0`; the model card example uses `num_inference_steps=200`,
   `audio_end_in_s=10.0`. Note steps and length.
@@ -207,7 +240,7 @@ MONI timing list
 
 `--pod` fills the GPU from the ledger. A workload id that `MONI estimate` does not list prints a WARNING with the
 closest known ids (still recorded; add `--strict` to refuse) - fix a typo before going on. A line with any key other than `phase, seconds, results, warm, workload,
-gpu, gb, model, note` refuses the whole file and nothing is recorded; fix it and import again. Single entries:
+gpu, gb, mb, model, note` refuses the whole file and nothing is recorded; fix it and import again. Single entries:
 `MONI timing add --phase generate --seconds 42 --pod <pod id> --workload <id> --warm` (Skill `moni-pod:gpu-timing`).
 
 If you download a model by hand (issue 10 session A, baseline), time it and record it yourself:
@@ -215,8 +248,27 @@ If you download a model by hand (issue 10 session A, baseline), time it and reco
 
 ### 6. Copy results off
 
-`scp -P <port> -r <user>@<host>:/workspace/out ./out` (or `rsync`). Check the files locally. Count generated vs usable
-results with the user (counts only).
+The pod bills while you copy. In dogfood #10, 37 PNGs (1024 px, 56 MB) took about 100-105 s over `scp -r` on both
+GPUs - longer than generating them (49-86 s). `moni-pod estimate` counts this retrieval time in the total (0.2.2,
+ADR-0013), so keep it short:
+
+- **Pack the outputs into one archive** before copying: many small files are slower over scp than one file.
+  On the pod: `tar -C /workspace -cf /workspace/out.tar out` (PNG, WebP and MP3 are already compressed, so plain
+  `tar` is enough; use `tar -czf` for WAV or text). Then `scp -P <port> <user>@<host>:/workspace/out.tar .` and
+  `tar -xf out.tar` locally (Windows 10 and later ship `tar`).
+- **Copy compressed preview/listening copies first** (small WebP/JPEG previews, MP3s), look at them with the user,
+  and copy the full-size files only for the results that are kept.
+- **Time the copy and record it** so `estimate` uses your connection's real speed (MB/s) and the real size per
+  result instead of the assumed ones:
+
+  ```
+  # PowerShell, local
+  $s = Get-Date; scp -P <port> <user>@<host>:/workspace/out.tar .; ((Get-Date) - $s).TotalSeconds
+  (Get-Item out.tar).Length / 1MB
+  MONI timing add --phase retrieve --seconds <S> --mb <MB> --results <N> --pod <pod id> --workload <id> --note "scp, 1 tar"
+  ```
+
+Check the files locally. Count generated vs usable results with the user (counts only).
 
 For audio, copy compressed listening copies, not the WAVs: in dogfood #9 a 120 s 44.1 kHz stereo WAV was 21 MB and
 the same clip as MP3 1.9 MB. On the pod (`apt-get install -y ffmpeg` if it is missing):

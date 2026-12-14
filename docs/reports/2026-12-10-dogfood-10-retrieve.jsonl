@@ -1,0 +1,2 @@
+{"phase":"retrieve","seconds":105,"mb":56,"results":37,"gpu":"NVIDIA A40","workload":"image-flux2-klein-4b-1024","note":"scp, 37 PNGs, dogfood #10 session A"}
+{"phase":"retrieve","seconds":100.6,"mb":56,"results":37,"gpu":"NVIDIA L40S","workload":"image-flux2-klein-4b-1024","note":"scp, 37 PNGs, dogfood #10 session B"}

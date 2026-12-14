@@ -8,7 +8,9 @@ Per in-stock GPU (and cloud):
     $/result        rate x s/result (warm)
     $/result N      total $ / N (cold start spread over the N results)
     first result    download + startup + 1 result (cold start, fresh pod)
-    total for N     download + startup + N x s/result, and that time x rate
+    total for N     download + startup + N x s/result + retrieval, and that time x rate
+    retrieval       N x MB/result / MB/s: copying the results off the pod while it is still billed (ADR-0013);
+                    RunPod rows only (Modal returns results outside the GPU-billed container)
 `--max-wait` is the seconds the user waits per result once the pod is warm; the cold start is shown on its own.
 The recommendation is the lowest total cost among GPUs that fit in VRAM, meet --max-wait and the budget (--budget,
 else moni-pod's session budget - one budget for RunPod and Modal rows alike); the "cheapest per hour" note compares
@@ -29,6 +31,7 @@ from .assumptions import Figure
 
 SERVERLESS_POINTER = ("per-second serverless billing removes idle cost entirely; see "
                       "https://github.com/reddol18/moni_pod/issues/4")
+RETRIEVE_SHARE_NOTE = 0.25  # note when copying results off is at least this share of the total time (ADR-0013)
 
 
 class EstimateError(RuntimeError):
@@ -115,6 +118,9 @@ class Estimate:
     session_budget: float | None = None  # applied to every row when --budget is not given (ADR-0011 note)
     cheapest_over_budget: Row | None = None  # set when the budget alone leaves nothing to recommend
     budget_needed: float | None = None  # --budget that would make cheapest_over_budget fit (USD, rounded up)
+    retrieve_sec: Figure | None = None  # copying N results off the pod (ADR-0013); None = output size unknown
+    output_mb: Figure | None = None  # MB per result
+    retrieve_mb_per_sec: Figure | None = None
 
     def to_dict(self) -> dict:
         w = self.workload
@@ -139,6 +145,14 @@ class Estimate:
                 "backend": self.cheapest_over_budget.backend,
                 "total_usd": round(self.cheapest_over_budget.total_usd, 4)},
             "budget_needed_usd": self.budget_needed,
+            "retrieve_sec": None if self.retrieve_sec is None else {
+                "value": round(self.retrieve_sec.value, 1), "tag": self.retrieve_sec.tag,
+                "source": self.retrieve_sec.source},
+            "output_mb_per_result": None if self.output_mb is None else {
+                "value": self.output_mb.value, "tag": self.output_mb.tag, "source": self.output_mb.source},
+            "retrieve_mb_per_sec": None if self.retrieve_mb_per_sec is None else {
+                "value": round(self.retrieve_mb_per_sec.value, 3), "tag": self.retrieve_mb_per_sec.tag,
+                "source": self.retrieve_mb_per_sec.source},
         }
 
 
@@ -221,6 +235,20 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
         notes.append("startup (deps + model load) not known yet: cold-start times are lower bounds (>=); "
                      "record one with `moni-pod timing add --phase startup` (issue 10).")
 
+    # Retrieval (ADR-0013): the pod is billed while the results are copied off it.
+    out_mb = A.output_mb(workload, items)
+    rspeed = A.retrieve_speed(items)
+    ret = None
+    if out_mb is not None:
+        ret = Figure(count * out_mb.value / rspeed.value,
+                     "measured" if out_mb.tag == rspeed.tag == "measured" else "assumed",
+                     f"{count} x {out_mb.value:g} MB / {rspeed.value:g} MB/s ({out_mb.source}; {rspeed.source})")
+    else:
+        notes.append(f"output size per {workload.unit} not known: copying the results off the pod is not counted; "
+                     "record one with `moni-pod timing add --phase retrieve --mb <MB> --results <n>`.")
+    rv = ret.value if ret else 0.0
+    ret_measured = ret is None or ret.tag == "measured"
+
     rows: list[Row] = []
     for o in offers:
         for c in clouds:
@@ -243,10 +271,11 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
             first_min = (dl.value + spr.value) if spr else None
             total = None
             if spr and st:
-                total = Figure(dl.value + st.value + count * spr.value,
-                               "measured" if dl.tag == st.tag == spr.tag == "measured" else "assumed", "sum")
+                total = Figure(dl.value + st.value + count * spr.value + rv,
+                               "measured" if dl.tag == st.tag == spr.tag == "measured" and ret_measured
+                               else "assumed", "sum")
             elif spr:
-                total = Figure(dl.value + count * spr.value, "assumed", "sum without startup (unknown)")
+                total = Figure(dl.value + count * spr.value + rv, "assumed", "sum without startup (unknown)")
             total_usd = rate * total.value / 3600 if total else None
             meets = None if (max_wait is None or spr is None) else spr.value <= max_wait
             within = _within(total_usd, budget, session_budget)
@@ -268,7 +297,8 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                             session_budget=session_budget)
         notes.append(f"MODAL rows: static prices ({A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}, A), GPU only "
                      "(Modal also bills CPU and memory per second), billed per second for cold start + N results + "
-                     f"scaledown_window {A.MODAL_SCALEDOWN_SEC.value:g} s (A); no stock data; "
+                     f"scaledown_window {A.MODAL_SCALEDOWN_SEC.value:g} s (A); copying results off is not counted "
+                     "(returned outside the GPU-billed container); no stock data; "
                      "not startable from moni-pod yet (stage 2+, ADR-0012).")
 
     rows.sort(key=lambda r: (not r.fits, r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
@@ -312,6 +342,15 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
             notes.append("no GPU meets every limit; relax --max-wait or --budget.")
 
     pick = rec or (min(known, key=lambda r: r.total_usd or 0.0) if known else None)
+    if ret is not None and pick is not None and pick.backend == "runpod" and pick.total_sec is not None \
+            and pick.total_sec.value > 0:
+        share = rv / pick.total_sec.value
+        if share >= RETRIEVE_SHARE_NOTE:
+            speed_what = ("measured" if rspeed.tag == "measured" else "assumed, dogfood #10 scp")
+            notes.append(f"copying {count} {workload.unit}(s) off the pod ({_dur(rv)}, {out_mb.value:g} MB each at "
+                         f"{rspeed.value:.2g} MB/s {speed_what}) is {share:.0%} of the total time on {pick.gpu} "
+                         f"{pick.cloud}: pack the outputs into one archive before copying and copy compressed "
+                         "preview/listening versions (docs/dogfood-guide.md).")
     inter = None
     if mode == "interactive" and pick is not None:
         inter = {"gpu": pick.gpu, "cloud": pick.cloud, "backend": pick.backend,
@@ -328,7 +367,8 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                    **storage_tradeoff(rp_pick.rate_per_hr, workload.model_gb, dl, sessions_per_month)}
     return Estimate(workload, count, mode, max_wait, budget, stock_checked, datacenter, dl, st, rows, rec, notes,
                     inter, storage, backend=backend, session_budget=session_budget,
-                    cheapest_over_budget=over_budget, budget_needed=needed)
+                    cheapest_over_budget=over_budget, budget_needed=needed, retrieve_sec=ret, output_mb=out_mb,
+                    retrieve_mb_per_sec=rspeed)
 
 
 def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count: int, dl: Figure,
@@ -400,6 +440,13 @@ def render(e: Estimate) -> str:
                 if e.session_budget is not None else "")),
             f"Cold start: download {_t(e.download_sec, '{:.0f}')} s + startup "
             + (_t(e.startup_sec, '{:.0f}') + " s" if e.startup_sec else "unknown"),
+            (f"Retrieve:   {e.count} x {e.output_mb.value:g} MB {e.output_mb.label()} at "
+             f"{e.retrieve_mb_per_sec.value:.2g} MB/s {e.retrieve_mb_per_sec.label()} = "
+             f"{_t(e.retrieve_sec, '{:.0f}')} s, billed while copying off (in total and $/res N"
+             + (", RunPod rows" if e.backend == "all" else "") + ")"
+             if e.retrieve_sec is not None and e.backend != "modal" else
+             "Retrieve:   not counted (output size unknown)" if e.backend != "modal" else
+             "Retrieve:   not counted for Modal rows"),
             ""]
     cols = f"{'GPU':30s} {'cloud':9s} {'VRAM':>4s} {'$/h':>6s} {'stock':6s} {'s/res':>10s} {'$/res w':>8s} " \
            f"{'$/res N':>9s} {'1st res':>8s} {'total':>7s} {'total $':>8s}  note"
@@ -425,13 +472,17 @@ def render(e: Estimate) -> str:
     if not e.rows:
         lines.append("(no GPU in stock)")
     lines.append(f"$/res w = warm cost of one result (pod up, model loaded). $/res N = total $ / {e.count}: cold start "
-                 "spread over the N results - the recommendation ranks by total $ (same order).")
+                 + ("and retrieval " if e.retrieve_sec is not None and e.backend != "modal" else "")
+                 + "spread over the N results - the recommendation ranks by total $ (same order).")
     lines.append("")
     if e.recommended:
         r = e.recommended
-        lines.append(f"Recommended: {r.gpu} {r.cloud} - {lb_all}${r.usd_per_result_n:.4f}/{w.unit} incl. cold start "
+        incl = ("cold start + retrieval" if e.retrieve_sec is not None and r.backend == "runpod" else "cold start")
+        lines.append(f"Recommended: {r.gpu} {r.cloud} - {lb_all}${r.usd_per_result_n:.4f}/{w.unit} incl. {incl} "
                      f"(${r.usd_per_result:.4f} warm), {r.sec_per_result.value:.1f} s/{w.unit} warm, {e.count} for "
                      f"{lb_all}${r.total_usd:.2f}"
+                     + (f" (retrieve {_dur(e.retrieve_sec.value)} of {lb_all}{_dur(r.total_sec.value)})"
+                        if e.retrieve_sec is not None and r.backend == "runpod" and r.total_sec else "")
                      + (" - Modal is not startable from moni-pod yet (stage 2+)" if r.backend == "modal" else ""))
     elif e.cheapest_over_budget is not None:
         r = e.cheapest_over_budget

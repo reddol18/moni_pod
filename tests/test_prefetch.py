@@ -412,5 +412,5 @@ def test_timing_add_and_list(capsys):
     assert cli.main(["timing", "list", "--json"]) == 0
     items = json.loads(capsys.readouterr().out)
     assert len(items) == 1 and items[0]["gpu"] == "NVIDIA L4" and items[0]["warm"] is True
-    assert set(items[0]) == {"phase", "seconds", "gpu", "workload", "model", "results", "warm", "gb", "pod_id", "at",
-                             "note"}  # numbers and ids only - no prompt/output fields
+    assert set(items[0]) == {"phase", "seconds", "gpu", "workload", "model", "results", "warm", "gb", "mb", "pod_id",
+                             "at", "note"}  # numbers and ids only - no prompt/output fields

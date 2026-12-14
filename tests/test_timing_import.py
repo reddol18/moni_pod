@@ -143,5 +143,56 @@ def test_strict_refuses_unknown_workload(tmp_path, capsys):
 
 def test_only_timing_fields_are_importable():
     allowed = set(timings.IMPORT_FIELDS)
-    assert allowed == {"phase", "seconds", "results", "warm", "workload", "gpu", "gb", "model", "note"}
+    assert allowed == {"phase", "seconds", "results", "warm", "workload", "gpu", "gb", "mb", "model", "note"}
     assert allowed <= set(timings.Timing.__dataclass_fields__)
+
+
+# ---- retrieve phase (issue 18, ADR-0013) -------------------------------------------------
+
+def test_import_retrieve_lines_dogfood10_file(capsys):
+    """The checked-in dogfood #10 file imports as-is and estimate then uses it as measured."""
+    from pathlib import Path
+    f = Path(__file__).resolve().parents[1] / "docs" / "reports" / "2026-12-10-dogfood-10-retrieve.jsonl"
+    rc, out = run(["timing", "import", str(f), "--strict"], capsys)
+    assert rc == 0 and "IMPORTED 2 timing(s): 2 retrieve" in out and "WARNING" not in out
+    items = timings.Timings().load()
+    assert {t.gpu for t in items} == {A40, "NVIDIA L40S"} and all(t.mb == 56 and t.results == 37 for t in items)
+    speed = A.retrieve_speed(items)
+    assert speed.tag == "measured" and speed.value == pytest.approx((56 / 105 + 56 / 100.6) / 2)
+    size = A.output_mb(A.BUILTIN["image-flux2-klein-4b-1024"], items)
+    assert size.tag == "measured" and size.value == pytest.approx(56 / 37)
+
+
+def test_timing_add_retrieve_with_mb(capsys):
+    rc, out = run(["timing", "add", "--phase", "retrieve", "--seconds", "105", "--mb", "56", "--results", "37",
+                   "--gpu", A40, "--workload", "image-flux2-klein-4b-1024", "--strict"], capsys)
+    assert rc == 0 and "RECORDED retrieve 105 s" in out
+    t = timings.Timings().load()[0]
+    assert t.phase == "retrieve" and t.mb == 56 and t.results == 37
+    rc, out = run(["timing", "list"], capsys)
+    assert "retrieve" in out and "56 MB x37" in out
+    rc, out = run(["timing", "add", "--phase", "retrieve", "--seconds", "5", "--gpu", A40], capsys)
+    assert rc == 2 and "needs its size (mb)" in out  # a retrieve without its size is useless for MB/s
+
+
+@pytest.mark.parametrize("bad,why", [
+    ({"phase": "retrieve", "seconds": 5}, "needs its size (mb)"),
+    ({"phase": "retrieve", "seconds": 5, "mb": "56"}, "wrong type for mb"),
+    ({"phase": "retrieve", "seconds": 5, "mb": True}, "wrong type for mb"),
+    ({"phase": "retrieve", "seconds": 5, "mb": -1}, "mb must be positive"),
+    ({"phase": "retrieve", "seconds": 5, "mb": 3, "path": "/workspace/out.zip"}, "fields not allowed: path"),
+])
+def test_bad_retrieve_line_refuses_the_file(tmp_path, capsys, bad, why):
+    f = write(tmp_path, [{"phase": "retrieve", "seconds": 5, "mb": 3}, bad])
+    rc, out = run(["timing", "import", f, "--gpu", A40], capsys)
+    assert rc == 2 and "line 2:" in out and why in out
+    assert timings.Timings().load() == []
+
+
+def test_retrieve_without_workload_counts_for_speed_only(tmp_path, capsys):
+    f = write(tmp_path, [{"phase": "retrieve", "seconds": 20, "mb": 10, "results": 4}])
+    rc, out = run(["timing", "import", f, "--gpu", A40], capsys)
+    assert rc == 0
+    items = timings.Timings().load()
+    assert A.retrieve_speed(items).value == pytest.approx(0.5)
+    assert A.output_mb(A.BUILTIN["image-flux2-klein-4b-1024"], items).tag == "assumed"  # no workload: not its size

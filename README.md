@@ -134,11 +134,22 @@ These are the known gaps. Each one was found during development and is written u
 
 ## Changes
 
-**Unreleased**
+**0.2.2** (2026-12-14) — from the second dogfood session
+([issue 10](https://github.com/reddol18/moni_pod/issues/10); fixes
+[issue 17](https://github.com/reddol18/moni_pod/issues/17) and
+[issue 18](https://github.com/reddol18/moni_pod/issues/18)):
 
+- `estimate` counts the time to copy results off the pod (the pod bills meanwhile): N x MB per result / MB/s is
+  added to the total time, total $ and `$/res N` (RunPod rows; `$/res w` unchanged), shown on a `Retrieve:` line,
+  with a note when it is 25% or more of the total. Workloads carry an assumed output size per result (1.5 MB per
+  1024 px PNG and 21 MB per 120 s WAV, measured in dogfood #10 and #9); the default speed is 0.56 MB/s (scp,
+  measured once in #10). New timing phase `retrieve` with `--mb` (`timing add`, and `mb` in `timing import`);
+  measured MB/s and MB per result replace the assumed ones (ADR-0013).
 - `estimate` workload `image-flux2-klein-4b-1024` (FLUX.2 [klein] 4B, 1024px, 4 steps; not gated; >= 13 GB VRAM and a
-  15.98 GB diffusers download, both cited; no published seconds per image, so "no data" until measured) for the
-  [issue 10](https://github.com/reddol18/moni_pod/issues/10) dogfood.
+  15.98 GB diffusers download, both cited; no published seconds per image, so "no data" until measured).
+- Dogfood guide: check a LoRA on the first image before a batch, the FLUX.2 [klein] LoRA tensor filter (load only
+  attention / feed-forward tensors), `pip freeze` into the run folder, pack outputs into one archive and copy
+  compressed previews first, and time and record the copy.
 
 **0.2.1** (2026-12-09) — follow-ups from the first dogfood session
 ([issue 9](https://github.com/reddol18/moni_pod/issues/9); fixes

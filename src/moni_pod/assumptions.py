@@ -65,6 +65,21 @@ def download_speed(items: list[timings_mod.Timing]) -> Figure:
     return DOWNLOAD_GB_PER_SEC
 
 
+# ---- retrieval (copying results off the pod, ADR-0013) ---------------------------------
+# Dogfood #10, measured once per GPU: 37 PNGs (1024 px), 56 MB, copied with scp from the pod to a Windows PC in
+# 105 s (A40) and 100.6 s (L40S) - about 0.56 MB/s. Many small files over scp; one archive is likely faster.
+DOGFOOD10 = "https://github.com/reddol18/moni_pod/issues/10"
+DOGFOOD9 = "https://github.com/reddol18/moni_pod/issues/9"
+RETRIEVE_MB_PER_SEC = assumed(0.56, f"dogfood #10 measured once: 56 MB (37 PNGs) in ~100 s over scp ({DOGFOOD10})")
+
+
+def retrieve_speed(items: list[timings_mod.Timing]) -> Figure:
+    m = timings_mod.retrieve_mb_per_sec(items)
+    if m:
+        return measured(m[0], f"median of {m[1]} retrieve(s) in timings.json")
+    return RETRIEVE_MB_PER_SEC
+
+
 # ---- GPU speed -------------------------------------------------------------------------
 # Dense BF16 tensor TFLOPS (no sparsity), keyed by RunPod GPU type id. Used only to scale a published or measured
 # seconds-per-result from one GPU to another: crude (ignores memory bandwidth, kernels, offload). A GPU missing
@@ -182,6 +197,7 @@ class Workload:
     sec_per_result: dict[str, Figure] = field(default_factory=dict)  # GPU id -> seconds (published/measured)
     model_include: tuple[str, ...] | None = None  # allow patterns for --include
     notes: str = ""
+    output_mb_per_result: Figure | None = None  # size of one result to copy off the pod (MB); None = unknown
 
 
 _HF_LISTING = "Hugging Face file listing (https://huggingface.co/api/models/{}?blobs=true, 2026-12-09)"
@@ -192,6 +208,16 @@ _WAN = "https://github.com/Wan-Video/Wan2.1 (README, assets/comp_effic.png, sing
 _SA3 = "https://github.com/Stability-AI/stable-audio-3 README, Performance table"
 _SA3_INCLUDE = ("model.safetensors", "model_config.json", "t5gemma-b-b-ul2/*", "LICENSE.md", "LICENSE_GEMMA.md",
                 "NOTICE")
+# Output size per result (ADR-0013). Measured once in dogfood #10 (images) and #9 (audio), or computed from the
+# format (uncompressed 16-bit PCM WAV = sample rate x channels x 2 bytes x seconds). None = no source or basis.
+_PNG_1024 = assumed(1.5, f"dogfood #10 measured: 56 MB / 37 PNGs at 1024 px = 1.51 MB per PNG ({DOGFOOD10})")
+_WAV_441_STEREO_MB_PER_SEC = 44100 * 2 * 2 / 1e6  # 0.1764 MB per second of audio; #9 measured 21 MB per 120 s WAV
+
+
+def _wav_441_stereo(sec: float) -> Figure:
+    return assumed(round(sec * _WAV_441_STEREO_MB_PER_SEC, 2),
+                   f"{sec:g} s WAV, 44.1 kHz stereo 16-bit = 0.176 MB/s of audio; dogfood #9 measured 21 MB per "
+                   f"120 s WAV ({DOGFOOD9})")
 
 BUILTIN: dict[str, Workload] = {w.id: w for w in [
     Workload(
@@ -207,6 +233,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
             7.3, "bf16 baseline on H100, resolution/steps not stated "
                  "(https://pytorch.org/blog/presenting-flux-fast-making-flux-go-brrr-on-h100s/)")},
         notes="gated: needs --hf-secret. Skips the duplicate single-file flux1-dev.safetensors (23.8 GB).",
+        output_mb_per_result=_PNG_1024,
     ),
     # Dogfood #10. Model card and BFL's announcement state ~13 GB VRAM but no seconds per image on a named GPU
     # ("sub-second", "under 0.5s on modern hardware"; the chart is GB200 bf16 for unnamed klein variants).
@@ -227,6 +254,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
               "flux-2-klein-4b.safetensors (7.75 GB). No published seconds per image on a named GPU (only "
               "'sub-second' claims) - record one with `moni-pod timing add|import`. Dogfood #10 also loads the LoRA "
               "limbicnation/pixel-art-lora (apache-2.0, 0.33 GB); it is not part of this workload.",
+        output_mb_per_result=_PNG_1024,
     ),
     Workload(
         id="3d-hunyuan3d2", title="3D: Hunyuan3D-2, shape + texture", unit="mesh",
@@ -239,6 +267,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         startup_sec=None,
         sec_per_result={},  # no published time: "no data" until measured (issue 10)
         notes="no published seconds per mesh - record one with `moni-pod timing add`.",
+        output_mb_per_result=None,  # no published mesh size (GLB with texture): retrieval not counted until measured
     ),
     Workload(
         id="video-wan21-i2v-14b-720p", title="Video: Wan2.1 I2V 14B, 720p, 5 s clip", unit="clip",
@@ -251,6 +280,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
             "NVIDIA H100 80GB HBM3": assumed(1491.6, _WAN),
         },
         notes="published times are for 40 steps with model offload on one GPU.",
+        output_mb_per_result=None,  # the Wan2.1 README states no output bitrate: retrieval not counted until measured
     ),
     # Issue 9 (audio). No published seconds per track/clip and no VRAM figure for these exact models: the VRAM
     # values are placeholders (tagged assumed, source says so) until the dogfood session measures them.
@@ -267,6 +297,9 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         startup_sec=None,
         sec_per_result={},  # no published time: "no data" until measured (issue 9)
         notes="not gated. No published seconds per track - record one with `moni-pod timing add|import`.",
+        output_mb_per_result=assumed(1.92, "30 s WAV, 32 kHz mono 16-bit (MusicGen's EnCodec is 32 kHz mono, "
+                                           "https://huggingface.co/facebook/musicgen-large) = 0.064 MB/s of audio; "
+                                           "a float32 WAV is twice that"),
     ),
     Workload(
         id="sfx-stable-audio-open", title="Sound effect: Stable Audio Open 1.0, <=10 s clip, diffusers",
@@ -284,6 +317,7 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
         sec_per_result={},  # no published time: "no data" until measured (issue 9)
         notes="gated (accept the licence on Hugging Face): needs --hf-secret. For stable-audio-tools instead of "
               "diffusers, include model.safetensors,model_config.json (4.85 GB).",
+        output_mb_per_result=_wav_441_stereo(10),
     ),
     # Issue 9: Stable Audio 3.0 (what the issue 9 dogfood uses). Peak VRAM and seconds per clip are the official
     # README's H200 figures; the README does not say how the times were measured (steps, warm/cold, what is timed).
@@ -299,17 +333,20 @@ BUILTIN: dict[str, Workload] = {w.id: w for w in [
                                                     f"steps and timing method not stated) ({_SA3}, checked 2026-12-09)")},
         notes=f"gated (auto-approved after accepting the licence on Hugging Face): needs --hf-secret. Runs with the "
               f"official stable-audio-3 library ({_SA3}), not diffusers. 44.1 kHz stereo. {extra}".rstrip(),
-    ) for wid, title, unit, repo, gb, size, dur, vram, sec, extra in [
+        output_mb_per_result=out,
+    ) for wid, title, unit, repo, gb, size, dur, vram, sec, extra, out in [
         ("sfx-stable-audio-3-small", "Sound effect: Stable Audio 3.0 small SFX, ~7 s clip", "clip",
          "stabilityai/stable-audio-3-small-sfx", 3.49, "small", 30, 1.89, 0.46,
-         "Published figures are for 30 s (the nearest row above a 7 s default)."),
+         "Published figures are for 30 s (the nearest row above a 7 s default).", _wav_441_stereo(7)),
         ("music-stable-audio-3-small", "Music: Stable Audio 3.0 small music, ~120 s track", "track",
-         "stabilityai/stable-audio-3-small-music", 3.49, "small", 120, 2.40, 0.45, ""),
+         "stabilityai/stable-audio-3-small-music", 3.49, "small", 120, 2.40, 0.45, "",
+         assumed(21, f"dogfood #9 measured: 21 MB per 120 s WAV, 44.1 kHz stereo 16-bit; MP3 copies were about "
+                     f"10x smaller ({DOGFOOD9})")),
         ("music-stable-audio-3-medium", "Music: Stable Audio 3.0 medium, ~180 s track", "track",
          "stabilityai/stable-audio-3-medium", 10.45, "medium", 380, 6.52, 1.31,
          "Needs Flash Attention 2 (README: without it the output can be static), so an Ampere or newer GPU "
          "(https://github.com/Dao-AILab/flash-attention). Published figures are for 380 s (the nearest row above a "
-         "180 s default)."),
+         "180 s default).", _wav_441_stereo(180)),
     ]],
 ]}
 
@@ -333,6 +370,7 @@ def workload_from_dict(d: dict, source: str) -> Workload:
         sec_per_result={g: _fig(v, source) for g, v in (d.get("sec_per_result") or {}).items()},
         model_include=tuple(d["model_include"]) if d.get("model_include") else None,
         notes=d.get("notes", ""),
+        output_mb_per_result=_fig(d.get("output_mb_per_result"), source),
     )
 
 
@@ -379,3 +417,11 @@ def startup(w: Workload, items: list[timings_mod.Timing]) -> Figure | None:
     if m:
         return measured(m[0], f"median of {m[1]} startup(s) in timings.json")
     return w.startup_sec
+
+
+def output_mb(w: Workload, items: list[timings_mod.Timing]) -> Figure | None:
+    """MB per result to copy off the pod: measured (retrieve timings of this workload) > the workload's figure."""
+    m = timings_mod.retrieve_mb_per_result(items, w.id)
+    if m:
+        return measured(m[0], f"median of {m[1]} retrieve(s) of {w.id} in timings.json")
+    return w.output_mb_per_result
