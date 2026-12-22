@@ -48,7 +48,7 @@ See "Modal first-time setup" in [`docs/dogfood-guide.md`](../../docs/dogfood-gui
 1. Modal account; `uv tool install modal`; **the user** runs `modal token new` (agents never touch `~/.modal.toml`).
 2. Payment method added (else the credit is $1/month and the limit is fixed at $1), then the workspace usage limit
    lowered from the default $42.50 to $30.
-3. Modal secret `huggingface` with key `HF_TOKEN` (a Hugging Face read token), created by the user in the dashboard.
+3. Modal secret `huggingface-secret` (the Hugging Face template's default name) with key `HF_TOKEN` (a Hugging Face read token), created by the user in the dashboard.
    The model is not gated; the function refuses to start without the secret (`required_keys=["HF_TOKEN"]`).
 
 ## Commands for the user to approve

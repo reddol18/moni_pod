@@ -316,8 +316,8 @@ prepares the commands. Seen on a real account on 2026-12-23:
    nothing is billed to the card. If you keep $1 (no card) instead, set `"modal_monthly_credit_usd": 1` in
    `~/.moni_pod/config.json` so the `h on $X` column of `MONI list --backend modal` matches.
 6. **Create the Hugging Face secret in Modal** (dashboard → Secrets; there is a Hugging Face template): name
-   `huggingface`, key `HF_TOKEN`, value = a Hugging Face **read** token. Or in the user's own terminal:
-   `modal secret create huggingface HF_TOKEN=<token>` (the dashboard keeps the token out of shell history). The agent
+   `huggingface-secret` (the template's default name), key `HF_TOKEN`, value = a Hugging Face **read** token. Or in
+   the user's own terminal: `modal secret create huggingface-secret HF_TOKEN=<token>` (the dashboard keeps the token out of shell history). The agent
    never creates or reads it.
 
 Agent-run `modal run` / `deploy` / `serve` / `shell` always raise Claude Code's permission prompt (moni-pod lock,

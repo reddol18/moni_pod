@@ -59,7 +59,9 @@ DEFAULT_GPU = "L40S"  # dogfood #10-B ran on a RunPod L40S
 
 VOLUME = "moni-pod-klein4b-cache"
 CACHE = "/cache"  # Volume mount point in the container
-SECRET = "huggingface"  # created by the user in Modal (key HF_TOKEN); the model is not gated, the token avoids limits
+# Modal's Hugging Face template default name; created by the user in Modal (key HF_TOKEN). The model is not gated,
+# the token avoids rate limits.
+SECRET = "huggingface-secret"
 TIMEOUT_SEC = 1200  # hard cap per call: 20 min (L40S: <= $0.67 GPU only); download ~16 GB + load + 37 images
 SCALEDOWN_SEC = 2  # Modal's minimum: no warm tail after the single call
 
