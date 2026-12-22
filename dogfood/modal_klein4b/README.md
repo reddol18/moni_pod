@@ -94,5 +94,21 @@ or ids. Since 0.2.4 estimate uses them for Modal rows only: seconds per image me
 include the pip install). A Modal measurement is not scaled to other Modal GPUs; those keep the RunPod-based
 figure. Import run 2's file too: its startup is the warm-Volume load, and it has no download line.
 
+### If `timings.jsonl` is missing (local side failed after the run)
+
+The function returns `{"result_json": <JSON string>, "pngs": {id: PNG bytes}}` - only builtin types, so the local
+side needs no `torch` to unpickle it (a `torch.__version__` in the old return value raised `DeserializationError`
+after all 37 images were made). PNGs stay raw bytes in a separate plain dict rather than base64 in the JSON (no
+33% overhead). As a safety net the function also prints the result (without PNGs) as one line
+`MONI_RESULT_JSON {...}` before returning. If the local entrypoint still fails, save the `modal run` output (or copy
+it from the app's logs in the Modal dashboard) and rebuild the files from that line:
+
+```
+python dogfood/modal_klein4b/klein_bench.py recover run.log dogfood/modal_klein4b/out/<time>-L40S
+```
+
+It writes `timings.jsonl` and `result.json` (marked `recovered_from_log`; the local call->entry and round-trip
+numbers are null because the local clock readings are lost). Runs made before this fix do not print that line.
+
 `result.json` holds the summary (first image, warm median/mean, startup, downloads, call→entry, function time),
 the versions and the per-image seconds with dummy ids and seeds.

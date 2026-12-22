@@ -135,6 +135,73 @@ def test_summary_numbers():
     assert s["volume"] == "cold" and s["downloads"][0]["gb"] == pytest.approx(15.98)
 
 
+# ---- plain result across the Modal pickle boundary ---------------------------------------------------------
+class FakeTorchVersion(str):  # stands in for torch.torch_version.TorchVersion (a str subclass)
+    pass
+
+
+class FakeFloat(float):
+    pass
+
+
+class FakeScalar:  # numpy / torch 0-d scalar: has .item()
+    def item(self):
+        return 2.5
+
+
+def test_to_plain_strips_subclasses():
+    import pickle
+    raw = {"torch": FakeTorchVersion("2.14.1+cu126"), "sec": FakeFloat(1.5), "s": FakeScalar(), "ok": True,
+           "n": 3, "none": None, "t": (1, FakeTorchVersion("x")), 7: "key", "obj": object}
+    out = kb.to_plain(raw)
+    assert type(out["torch"]) is str and out["torch"] == "2.14.1+cu126"
+    assert type(out["sec"]) is float and out["s"] == 2.5 and out["ok"] is True and out["none"] is None
+    assert out["t"] == [1, "x"] and type(out["t"][1]) is str and out["7"] == "key"
+    assert isinstance(out["obj"], str)
+    # no class from this test module survives: unpickling needs nothing beyond builtins
+    assert b"FakeTorchVersion" not in pickle.dumps(out) and b"FakeFloat" not in pickle.dumps(out)
+    assert json.loads(json.dumps(out)) == out
+
+
+def test_result_line_round_trip_and_recover(tmp_path):
+    res = fake_result()
+    res["torch"] = FakeTorchVersion("2.14.1+cu126")
+    line = kb.result_line(res)
+    assert line.startswith("MONI_RESULT_JSON {") and "\n" not in line
+    log = ("Building image...\n1/5 dummy_01 3.00 s\n"
+           f"\x1b[32m{line}\x1b[0m\n"  # ANSI colour from the terminal is stripped
+           "Stopping app - local entrypoint failed: DeserializationError\n")
+    got = kb.parse_result_line(log)
+    assert got["torch"] == "2.14.1+cu126" and got["images"] == fake_result()["images"]
+    with pytest.raises(ValueError):
+        kb.parse_result_line("no result here\n")
+
+    log_file = tmp_path / "run.log"
+    log_file.write_text(log, encoding="utf-8")
+    out = tmp_path / "out"
+    assert kb.main(["recover", str(log_file), str(out)]) == 0
+    parsed, errors = timings.parse_import((out / "timings.jsonl").read_text(encoding="utf-8"))
+    assert errors == [] and [t.phase for t in parsed] == ["download", "startup"] + ["generate"] * 5
+    data = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert data["recovered_from_log"] is True and data["summary"]["first_image_sec"] == 3.0
+    assert data["summary"]["call_to_entry_sec_approx"] is None and data["summary"]["local_round_trip_sec"] is None
+    assert kb.main(["recover", str(log_file)]) == 2  # usage
+
+
+def test_write_outputs_with_pngs(tmp_path):
+    s = kb.write_outputs(fake_result(), tmp_path, 900.0, 1300.0, {"dummy_01": b"\x89PNG"})
+    assert s["local_round_trip_sec"] == 400.0
+    assert (tmp_path / "png" / "dummy_01.png").read_bytes() == b"\x89PNG"
+    assert (tmp_path / "timings.jsonl").exists() and (tmp_path / "result.json").exists()
+
+
+def test_modal_app_returns_json_string():
+    src = (DIR / "modal_app.py").read_text(encoding="utf-8")
+    assert '"result_json": json.dumps(res)' in src and "kb.to_plain(res)" in src and "kb.result_line(res)" in src
+    assert 'json.loads(ret["result_json"])' in src
+    assert '"torch": torch.__version__' not in src  # the TorchVersion that broke deserialization
+
+
 # ---- estimate attributes Modal timings to Modal rows only (issue 13) --------------------------------------
 L40S = "NVIDIA L40S"
 

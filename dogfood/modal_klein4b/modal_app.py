@@ -129,11 +129,14 @@ def bench(gpu_arg: str, count: int, save_images: bool, require_cached: bool) -> 
 
     import diffusers
     props = torch.cuda.get_device_properties(0)
-    return {
-        "gpu_arg": gpu_arg,
-        "device": torch.cuda.get_device_name(0),
-        "device_mem_gb": round(props.total_memory / 1e9, 1),
-        "torch": torch.__version__, "torch_cuda": torch.version.cuda, "diffusers": diffusers.__version__,
+    # Only builtin types may cross the pickle boundary: torch.__version__ is a TorchVersion (str subclass) and the
+    # local PC has no torch, so unpickling it failed after all 37 images were made. Cast here, and kb.to_plain below.
+    res = {
+        "gpu_arg": str(gpu_arg),
+        "device": str(torch.cuda.get_device_name(0)),
+        "device_mem_gb": round(float(props.total_memory) / 1e9, 1),
+        "torch": str(torch.__version__), "torch_cuda": str(torch.version.cuda),
+        "diffusers": str(diffusers.__version__),
         "versions": _versions(),
         "settings": {"width": kb.WIDTH, "height": kb.HEIGHT, "steps": kb.STEPS, "guidance": kb.GUIDANCE,
                      "lora": kb.LORA, "lora_scale": kb.LORA_SCALE, "lora_fused": False,
@@ -146,8 +149,11 @@ def bench(gpu_arg: str, count: int, save_images: bool, require_cached: bool) -> 
         "import_to_entry_sec": round(entry_perf - _IMPORT_PERF, 3),
         "entry_wall": entry_wall,
         "function_sec": time.perf_counter() - entry_perf,
-        "pngs": pngs,
     }
+    res = kb.to_plain(res)
+    print(kb.result_line(res), flush=True)  # one line: `klein_bench.py recover <log> <out>` if the local side fails
+    # JSON string + plain {str: bytes}: no third-party type reaches the local unpickler.
+    return {"result_json": json.dumps(res), "pngs": {str(k): bytes(v) for k, v in pngs.items()}}
 
 
 @app.local_entrypoint()
@@ -157,19 +163,13 @@ def main(gpu: str = kb.DEFAULT_GPU, count: int = kb.COUNT, save_images: bool = F
     kb.dummy_jobs(count)  # count out of range -> error before the function is called
     fn = bench if gpu == kb.DEFAULT_GPU else bench.with_options(gpu=gpu)
     call_wall = time.time()
-    res = fn.remote(gpu, count, save_images, require_cached)
+    ret = fn.remote(gpu, count, save_images, require_cached)
     return_wall = time.time()
 
+    res = json.loads(ret["result_json"])
+    pngs = ret.get("pngs") or {}
     out_dir = Path(out) if out else Path(__file__).parent / "out" / f"{time.strftime('%Y%m%d-%H%M%S')}-{gpu}"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pngs = res.pop("pngs", {}) or {}
-    if pngs:
-        (out_dir / "png").mkdir(exist_ok=True)
-        for jid, data in pngs.items():
-            (out_dir / "png" / f"{jid}.png").write_bytes(data)
-    summary = kb.summarize(res, call_wall, return_wall)
-    (out_dir / "timings.jsonl").write_text(kb.to_jsonl(kb.timing_lines(res)), encoding="utf-8")
-    (out_dir / "result.json").write_text(json.dumps({"summary": summary, **res}, indent=2), encoding="utf-8")
+    summary = kb.write_outputs(res, out_dir, call_wall, return_wall, pngs)
     print(json.dumps(summary, indent=2))
     print(f"\nwrote {out_dir / 'timings.jsonl'}"
           + (f" and {len(pngs)} PNGs in {out_dir / 'png'}" if pngs else ""))
