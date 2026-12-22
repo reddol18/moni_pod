@@ -14,6 +14,9 @@ class Settings:
     ttl_max_hours: float = 8.0
     session_budget_usd: float = 2.0
     stale_stopped_hours: float = 24.0  # highlight stopped pods older than this (disk keeps billing)
+    # Modal monthly credit for the 'h on $X' column of `list --backend modal` (issue 13): $30 on Starter with a
+    # payment method on file, $1 without one (checked on a real account 2026-12-23). moni-pod cannot read it.
+    modal_monthly_credit_usd: float = 30.0
 
     def to_dict(self) -> dict:
         return asdict(self)

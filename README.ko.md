@@ -130,6 +130,19 @@ Claude 프로젝트 폴더.
 
 ## 변경 내역
 
+**0.2.4** (2026-12-23) — Modal 계정 확인 결과와 Modal 벤치마크
+([이슈 13](https://github.com/reddol18/moni_pod/issues/13)):
+
+- `list --backend modal`과 `estimate --backend modal|all`의 Modal 안내에, Starter 플랜의 월 $30 크레딧은 결제 수단을
+  등록해야 적용되고(없으면 월 $1, 사용 한도 $1 고정), 카드 등록 후 기본 사용 한도는 $42.50이며 청구액 $10이 결제되면
+  저절로 올라간다는 점을 적고, 카드로 청구되지 않도록 한도를 $30으로 낮추라고 권합니다. `h on $X` 열에 쓰는 새 설정
+  `modal_monthly_credit_usd`(기본 30).
+- Modal에서 잰 시간(GPU 이름을 estimate의 Modal 행처럼, 예: `Modal L40S`)은 Modal 행에만 씁니다: 그 Modal GPU에서 잰
+  결과당 초, Modal에서 잰 다운로드·시작 시간. RunPod 행은 이를 쓰지 않습니다.
+- `dogfood/modal_klein4b/`: dogfood #10의 FLUX.2 [klein] 4B 실행을 같은 설정으로 Modal에서 반복하고 `timing import`
+  파일을 만드는 벤치마크. 아직 실행하지 않았고, 실행마다 사용자 승인이 필요합니다.
+- 도그푸드 가이드: "Modal first-time setup"(토큰은 사용자가, 결제 수단, 사용 한도 $30, Hugging Face 시크릿).
+
 **0.2.3** (2026-12-14) — [이슈 19](https://github.com/reddol18/moni_pod/issues/19) 수정:
 
 - `estimate`가 bf16 작업에 bf16을 지원하지 않는 GPU를 더 이상 추천하지 않습니다(FLUX.2 [klein]에 Tesla V100을

@@ -296,6 +296,33 @@ MONI estimate --workload <id> --count <N>
 The rows of the GPU you used now show `M` figures. Compare with the step 1 output: s/result, first result, total $.
 With `--sessions-per-month M` the storage block uses the measured download speed.
 
+## Modal first-time setup (the user, once; issue 13)
+
+For comparing a RunPod session with the same job on Modal
+(https://github.com/reddol18/moni_pod/issues/13; the ready-made benchmark is
+[`dogfood/modal_klein4b/`](../dogfood/modal_klein4b/README.md)). Every step is done by the user; the agent only
+prepares the commands. Seen on a real account on 2026-12-23:
+
+1. **Sign up** at https://modal.com (Starter plan).
+2. **Install the CLI**: `uv tool install modal` (`modal --version`).
+3. **The user runs `modal token new`** in their own terminal. It opens the browser and writes the token to
+   `~/.modal.toml`. Agents never read, print or write that file; the moni-pod lock hook denies `modal token new|set`,
+   shell writes to the file and reading it (ADR-0012).
+4. **Add a payment method** (dashboard → billing). Without one, the Starter credit is **$1/month** and the usage limit
+   is fixed at $1 - not enough for a benchmark. Adding a card makes a **~$0.50 authorization**. The $30/month credit
+   applies only after this.
+5. **Lower the workspace usage limit to $30.** After adding a card the default limit is **$42.50** ($30 credit + $12.50
+   billed to the card), and the dashboard says it is raised automatically once $10 of charges has been paid. At $30
+   nothing is billed to the card. If you keep $1 (no card) instead, set `"modal_monthly_credit_usd": 1` in
+   `~/.moni_pod/config.json` so the `h on $X` column of `MONI list --backend modal` matches.
+6. **Create the Hugging Face secret in Modal** (dashboard → Secrets; there is a Hugging Face template): name
+   `huggingface`, key `HF_TOKEN`, value = a Hugging Face **read** token. Or in the user's own terminal:
+   `modal secret create huggingface HF_TOKEN=<token>` (the dashboard keeps the token out of shell history). The agent
+   never creates or reads it.
+
+Agent-run `modal run` / `deploy` / `serve` / `shell` always raise Claude Code's permission prompt (moni-pod lock,
+ADR-0012); approve only a command you have seen with its GPU, time cap and cost, as in the benchmark README.
+
 ## Ready-made `/moni-pod:gpu-start` lines
 
 Prices and stock change: check `/moni-pod:gpu-list` first and swap the GPU if needed. `--volume` holds the model

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from . import assumptions as A
 from . import catalog
 from . import timings as timings_mod
-from .assumptions import Figure
+from .assumptions import Figure, measured
 
 SERVERLESS_POINTER = ("per-second serverless billing removes idle cost entirely; see "
                       "https://github.com/reddol18/moni_pod/issues/4")
@@ -242,18 +242,22 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
         notes.append(f"stock is for data center {datacenter} only (a network volume pins pods there); "
                      "SECURE prices, COMMUNITY has no data-center choice here.")
 
-    speed = A.download_speed(items)
-    dl = None
-    if workload.model_gb is not None:
-        dl = Figure(workload.model_gb.value / speed.value,
-                    "measured" if workload.model_gb.tag == speed.tag == "measured" else "assumed",
-                    f"{workload.model_gb.value:g} GB / {speed.value:g} GB/s ({speed.source})")
-    else:
-        dl = Figure(0.0, "measured", "no model download")
-    st = A.startup(workload, items)
-    if st is None:
+    # Cold start per backend (issue 13): RunPod rows ignore timings measured on Modal ("Modal ..." GPU names); Modal
+    # rows prefer them. Without any Modal timing both are the same.
+    all_items = items
+    items = timings_mod.for_backend(all_items, "runpod")
+    md_items = timings_mod.for_backend(all_items, "modal")
+    dl, st = _cold_start(workload, items)
+    dl_m, st_m = _cold_start(workload, md_items)
+    shown_st = st_m if backend == "modal" else st
+    if shown_st is None or (backend == "all" and st_m is None):
         notes.append("startup (deps + model load) not known yet: cold-start times are lower bounds (>=); "
                      "record one with `moni-pod timing add --phase startup` (issue 10).")
+    if backend == "all" and any(timings_mod.is_modal(t.gpu) and t.phase in timings_mod.COLD_START_PHASES
+                                for t in all_items):
+        notes.append(f"MODAL rows use the cold start measured on Modal: download {_t(dl_m, '{:.0f}')} s + startup "
+                     + (_t(st_m, '{:.0f}') + " s" if st_m else "unknown")
+                     + " (timings with a 'Modal ...' GPU); the Cold start line above is RunPod's.")
 
     # Retrieval (ADR-0013): the pod is billed while the results are copied off it.
     out_mb = A.output_mb(workload, items)
@@ -317,13 +321,14 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                             remarks=[remark] if remark else [], bf16=bf16))
 
     if backend in ("modal", "all"):
-        rows += _modal_rows(workload, items, count=count, dl=dl, st=st, max_wait=max_wait, budget=budget,
-                            session_budget=session_budget)
+        rows += _modal_rows(workload, md_items, count=count, dl=dl_m, st=st_m, max_wait=max_wait, budget=budget,
+                            session_budget=session_budget, rp_items=items)
         notes.append(f"MODAL rows: static prices ({A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}, A), GPU only "
                      "(Modal also bills CPU and memory per second), billed per second for cold start + N results + "
                      f"scaledown_window {A.MODAL_SCALEDOWN_SEC.value:g} s (A); copying results off is not counted "
                      "(returned outside the GPU-billed container); no stock data; "
                      "not startable from moni-pod yet (stage 2+, ADR-0012).")
+        notes.append(A.MODAL_CREDIT_NOTE)
 
     rows.sort(key=lambda r: (not (r.fits and r.precision_ok), r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
     eligible = [r for r in rows if r.eligible]
@@ -335,7 +340,7 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     if any(not r.precision_ok for r in rows):
         notes.append(f"{workload.id} runs in {workload.dtype}: GPUs without bf16 (Volta, Turing, Pascal) are "
                      "excluded; GPUs marked 'bf16 support unknown' are not.")
-    lb = ">=" if st is None else ""
+    lb = ">=" if shown_st is None else ""
     if known:
         cheap_hr = min(known, key=lambda r: (r.rate_per_hr, r.total_usd))
         cheap_tot = min(known, key=lambda r: (r.total_usd, r.rate_per_hr))
@@ -382,8 +387,9 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                          "preview/listening versions (docs/dogfood-guide.md).")
     inter = None
     if mode == "interactive" and pick is not None:
+        p_dl, p_st = (dl_m, st_m) if pick.backend == "modal" else (dl, st)
         inter = {"gpu": pick.gpu, "cloud": pick.cloud, "backend": pick.backend,
-                 **interactive_tradeoff(pick.rate_per_hr, _sum(dl, st), dl.value)}
+                 **interactive_tradeoff(pick.rate_per_hr, _sum(p_dl, p_st), p_dl.value)}
         if pick.backend == "modal":
             inter["scaledown_sec"] = A.MODAL_SCALEDOWN_SEC.value
             inter["scaledown_usd"] = round(pick.rate_per_hr * A.MODAL_SCALEDOWN_SEC.value / 3600, 4)
@@ -394,15 +400,41 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     if workload.model_gb is not None and rp_pick is not None:  # network volume = RunPod only
         storage = {"gpu": rp_pick.gpu, "cloud": rp_pick.cloud,
                    **storage_tradeoff(rp_pick.rate_per_hr, workload.model_gb, dl, sessions_per_month)}
+    if backend == "modal":
+        dl, st = dl_m, st_m
     return Estimate(workload, count, mode, max_wait, budget, stock_checked, datacenter, dl, st, rows, rec, notes,
                     inter, storage, backend=backend, session_budget=session_budget,
                     cheapest_over_budget=over_budget, budget_needed=needed, retrieve_sec=ret, output_mb=out_mb,
                     retrieve_mb_per_sec=rspeed)
 
 
+def _cold_start(workload: A.Workload, items: list[timings_mod.Timing]) -> tuple[Figure, Figure | None]:
+    """(download seconds, startup seconds or None) for one workload from these timings or the assumptions."""
+    speed = A.download_speed(items)
+    if workload.model_gb is not None:
+        dl = Figure(workload.model_gb.value / speed.value,
+                    "measured" if workload.model_gb.tag == speed.tag == "measured" else "assumed",
+                    f"{workload.model_gb.value:g} GB / {speed.value:g} GB/s ({speed.source})")
+    else:
+        dl = Figure(0.0, "measured", "no model download")
+    return dl, A.startup(workload, items)
+
+
+def modal_sec_per_result(workload: A.Workload, g: A.ModalGpu, items: list[timings_mod.Timing],
+                         rp_items: list[timings_mod.Timing] | None = None) -> Figure | None:
+    """Seconds per result on a Modal GPU: measured on that Modal GPU (timings with gpu "Modal <name>", issue 13) >
+    the RunPod-side figure for the GPU it stands for (`speed_ref`: measured, published or TFLOPS-scaled) > None."""
+    m = timings_mod.sec_per_result(items, workload.id, timings_mod.MODAL_GPU_PREFIX + g.name)
+    if m:
+        return measured(m[0], f"median of {m[1]} run(s) on Modal {g.name} in timings.json")
+    if not g.speed_ref:
+        return None
+    return A.sec_per_result(workload, g.speed_ref, items if rp_items is None else rp_items)
+
+
 def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count: int, dl: Figure,
                 st: Figure | None, max_wait: float | None, budget: float | None,
-                session_budget: float | None) -> list[Row]:
+                session_budget: float | None, rp_items: list[timings_mod.Timing] | None = None) -> list[Row]:
     """One row per Modal GPU (static table). Billed per second for the time used: cold start (download + startup;
     container boot ~1 s is left out) + N results + one scaledown_window tail; no idle cost after that."""
     tail = A.MODAL_SCALEDOWN_SEC.value
@@ -411,7 +443,7 @@ def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count:
         rate = g.usd_per_hr
         vram = int(g.vram_gb.value) if g.vram_gb else 0
         fits = g.vram_gb is not None and g.vram_gb.value >= workload.min_vram_gb.value
-        spr = A.sec_per_result(workload, g.speed_ref, items) if g.speed_ref else None
+        spr = modal_sec_per_result(workload, g, items, rp_items)
         usd_pr = rate * spr.value / 3600 if spr else None
         first = _sum(dl, st, spr)
         first_min = (dl.value + spr.value) if spr else None

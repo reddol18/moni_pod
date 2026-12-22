@@ -134,6 +134,19 @@ These are the known gaps. Each one was found during development and is written u
 
 ## Changes
 
+**0.2.4** (2026-12-23) — Modal account findings and a Modal benchmark
+([issue 13](https://github.com/reddol18/moni_pod/issues/13)):
+
+- `list --backend modal` and the Modal note of `estimate --backend modal|all` state that Modal's $30/month Starter
+  credit needs a payment method (without one: $1/month, usage limit fixed at $1), that the default usage limit after
+  adding a card is $42.50 and rises by itself after $10 of charges is paid, and recommend lowering it to $30 so
+  nothing is billed to the card. New setting `modal_monthly_credit_usd` (default 30) for the `h on $X` column.
+- Timings measured on Modal (GPU named like estimate's Modal rows, e.g. `Modal L40S`) are used by Modal rows only:
+  seconds per result on that Modal GPU, and download/startup measured on Modal. RunPod rows ignore them.
+- `dogfood/modal_klein4b/`: a Modal benchmark that repeats the dogfood #10 FLUX.2 [klein] 4B runs with identical
+  settings and writes a `timing import` file. Not run yet; each run needs the user's approval.
+- Dogfood guide: "Modal first-time setup" (token by the user, payment method, usage limit $30, Hugging Face secret).
+
 **0.2.3** (2026-12-14) — fixes [issue 19](https://github.com/reddol18/moni_pod/issues/19):
 
 - `estimate` no longer recommends GPUs without bf16 for bf16 workloads (it picked a Tesla V100 for FLUX.2 [klein]).

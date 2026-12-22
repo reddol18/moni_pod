@@ -114,10 +114,11 @@ def render_list(offers: list[GpuOffer], checked: bool, *, count: int = 1, min_vr
     return "\n".join(lines)
 
 
-def modal_rows(min_vram: int = 0) -> list[dict]:
-    """The static Modal table (assumptions.MODAL_GPUS) as plain rows. Nothing is read from Modal."""
+def modal_rows(min_vram: int = 0, credit: float | None = None) -> list[dict]:
+    """The static Modal table (assumptions.MODAL_GPUS) as plain rows. Nothing is read from Modal.
+    credit: monthly Modal credit for `starter_credit_hours` (setting `modal_monthly_credit_usd`, default $30)."""
     from . import assumptions as A
-    credit = A.MODAL_STARTER_CREDIT_USD.value
+    credit = A.MODAL_STARTER_CREDIT_USD.value if credit is None else credit
     out = []
     for g in A.MODAL_GPUS:
         if min_vram and (g.vram_gb is None or g.vram_gb.value < min_vram):
@@ -129,21 +130,26 @@ def modal_rows(min_vram: int = 0) -> list[dict]:
     return out
 
 
-def render_modal_list(min_vram: int = 0, session_budget: float | None = None) -> str:
+def render_modal_list(min_vram: int = 0, session_budget: float | None = None, credit: float | None = None) -> str:
     from . import assumptions as A
-    credit = A.MODAL_STARTER_CREDIT_USD.value
+    credit = A.MODAL_STARTER_CREDIT_USD.value if credit is None else credit
     lines = [f"Modal GPUs - STATIC price table (assumed, {A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}). "
              "No stock, nothing read from Modal.",
              f"{'GPU':12s} {'gpu=':10s} {'VRAM':>5s} {'$/s':>9s} {'$/h':>6s}  {'h on $' + format(credit, 'g'):>8s}"]
-    rows = modal_rows(min_vram)
+    rows = modal_rows(min_vram, credit)
     for r in rows:
         vram = f"{r['vram_gb']:>4g}G" if r["vram_gb"] is not None else "    ?"
         lines.append(f"{r['name']:12s} {r['gpu_arg']:10s} {vram} {r['usd_per_sec']:>9.6f} {r['usd_per_hr']:>6.2f}  "
                      f"{r['starter_credit_hours']:>7.1f}h")
     if not rows:
         lines.append("(no Modal GPU matches)")
-    lines += [f"'h on ${credit:g}' = hours the Starter plan's '$30 / month free credits' ({A.MODAL_PRICING_URL}) cover, "
-              "GPU only; moni-pod cannot read your remaining credit.",
+    default = credit == A.MODAL_STARTER_CREDIT_USD.value
+    lines += [f"'h on ${credit:g}' = hours " + (f"the Starter plan's '$30 / month free credits' ({A.MODAL_PRICING_URL})"
+                                               if default else f"your monthly Modal credit of ${credit:g} (setting "
+                                               "modal_monthly_credit_usd)")
+              + " cover, GPU only; moni-pod cannot read your remaining credit. Set modal_monthly_credit_usd in "
+              "~/.moni_pod/config.json to match your account.",
+              A.MODAL_CREDIT_NOTE,
               "GPU only: Modal also bills CPU and memory per second. Billing is per second, no idle cost after "
               f"scaledown_window (default {A.MODAL_SCALEDOWN_SEC.value:g} s, {A.MODAL_COLD_START_URL}).",
               "Not startable from moni-pod yet (ADR-0012 stage 2+). Agent-run `modal run/deploy/serve/shell` always "

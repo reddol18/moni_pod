@@ -133,6 +133,30 @@ def parse_import(text: str, *, gpu: str | None = None, workload: str | None = No
 
 
 # ---- aggregation used by estimate -------------------------------------------------------
+# A timing measured on Modal names its GPU like estimate's Modal rows: "Modal L40S", "Modal A100 80GB" (issue 13).
+MODAL_GPU_PREFIX = "Modal "
+COLD_START_PHASES = ("download", "startup")
+
+
+def is_modal(gpu: str) -> bool:
+    return gpu.startswith(MODAL_GPU_PREFIX)
+
+
+def for_backend(items: list[Timing], backend: str) -> list[Timing]:
+    """The timings that describe one backend's cold start (download, startup; issue 13).
+    runpod: timings measured on Modal are left out (a Modal container has no pip install, a pod does).
+    modal: download timings measured on Modal when there are any (throughput is pooled over every model, like
+    download_gb_per_sec), and per workload the Modal-measured startups when there are any; otherwise the others (a
+    measurement elsewhere still beats an assumption). generate and retrieve timings are kept as they are: generate
+    is matched by exact GPU id, so "Modal L40S" never stands in for a RunPod "NVIDIA L40S"."""
+    if backend == "runpod":
+        return [t for t in items if not is_modal(t.gpu)]
+
+    def key(t: Timing):
+        return (t.phase, t.workload if t.phase == "startup" else None)
+    modal_keys = {key(t) for t in items if t.phase in COLD_START_PHASES and is_modal(t.gpu)}
+    return [t for t in items if t.phase not in COLD_START_PHASES or key(t) not in modal_keys or is_modal(t.gpu)]
+
 
 def sec_per_result(items: list[Timing], workload: str, gpu: str) -> tuple[float, int] | None:
     """(median seconds per result, number of measurements) of warm generate runs; cold ones if no warm."""

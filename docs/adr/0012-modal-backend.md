@@ -78,7 +78,7 @@ Facts used in this ADR (verified on the source pages above):
 |---|---|---|
 | M1 | Billing is per second, "no minimum usage-time increments" | https://modal.com/docs/guide/billing |
 | M2 | GPU $/s: A10 0.000275 (~$0.99/h), L4 0.000206 (~$0.74/h), L40S 0.000553 (~$1.99/h), A100 40GB 0.000608 (~$2.19/h), A100 80GB 0.000747 (~$2.69/h), H100 SXM5 0.001192 (~$4.29/h), H200 0.001386, B200 0.002081 | https://modal.com/pricing |
-| M3 | Plans: Starter "$30 / month free credits"; Team "$250 + compute", "$100 / month free credits" | https://modal.com/pricing |
+| M3 | Plans: Starter "$30 / month free credits"; Team "$250 + compute", "$100 / month free credits". *2026-12-23: the $30 applies only with a payment method on file (M11 below).* | https://modal.com/pricing |
 | M4 | "Containers boot in about one second", but global-scope code / `@modal.enter` (e.g. model load) can take seconds to minutes | https://modal.com/docs/guide/cold-start |
 | M5 | `scaledown_window` "defaults to 60 seconds and can be set anywhere between two seconds and sixty minutes" | https://modal.com/docs/guide/cold-start |
 | M6 | Function timeout: default 300 s, range 1 s to 24 h | https://modal.com/docs/guide/timeouts |
@@ -277,6 +277,27 @@ Built (no Modal account, nothing sent to Modal, no spend):
   `test -f`, `[ -e … ]`), and the Read tool (new `Read` matcher with `if: Read(~/.modal.toml)`; Grep events with that
   path are denied by `lock.py` too, but no hook filter routes Grep yet). Whether `Read(~/.modal.toml)` matches the
   Windows absolute path in a live session is not verified (same as the existing `Write|Edit(~/.modal.toml)` filters).*
+
+## Account findings (2026-12-23, issue 13)
+
+The user created a real Modal account (https://github.com/reddol18/moni_pod/issues/13). Seen in the dashboard, not
+on modal.com/pricing:
+
+| # | Finding |
+|---|---|
+| M11 | **The $30/month Starter credit (M3) applies only with a payment method on file.** Without one the credit is $1/month and Modal fixes the usage limit at $1. Adding a card makes a ~$0.50 authorization. |
+| M12 | After adding a card the default workspace usage limit is **$42.50** ($30 credit + $12.50 billed to the card), and the dashboard says that after $10 of charges is paid the limit is raised automatically. The default limit is therefore above the credit and grows by itself. |
+
+Consequences (0.2.4): M3 and the "h on $30" figure hold only with a card. `list --backend modal` and the Modal note of
+`estimate --backend modal|all` say so and recommend **lowering the usage limit to $30** so nothing is billed to the
+card (this is the workspace budget of decision 5 / M9; moni-pod still does not read or enforce it). A setting
+`modal_monthly_credit_usd` (default 30; `~/.moni_pod/config.json`) sets the credit behind the `h on $X` column, e.g. 1
+for an account without a card. The setup order is in `docs/dogfood-guide.md` ("Modal first-time setup").
+
+Also in 0.2.4: timings measured on Modal are named by estimate's Modal row name (`Modal L40S`). Modal rows use
+seconds per result measured on that Modal GPU first, and download/startup measured on Modal when there are any;
+RunPod rows ignore Modal timings (a Modal container has no pip install in its startup). Benchmark:
+`dogfood/modal_klein4b/` (no run yet: needs the user's approval).
 
 ## Open items (user decisions and checks)
 

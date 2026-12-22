@@ -231,6 +231,20 @@ MODAL_GPUS: list[ModalGpu] = [
 ]
 MODAL_STARTER_CREDIT_USD = assumed(30, f"Starter plan '$30 / month free credits' ({_MP})")
 MODAL_SCALEDOWN_SEC = assumed(60, f"scaledown_window default 60 s ({MODAL_COLD_START_URL})")
+# Issue 13, seen on a real Modal account (2026-12-23), not on modal.com/pricing: the $30 credit needs a payment
+# method on file (without one: $1/month and a usage limit fixed at $1; adding a card makes a ~$0.50 authorization).
+# With a card the default workspace usage limit is $42.50 ($30 credit + $12.50 billed to the card), and the dashboard
+# says it is raised automatically once $10 of charges has been paid. Recommended: lower the limit to $30.
+MODAL_NO_CARD_CREDIT_USD = 1.0
+MODAL_DEFAULT_USAGE_LIMIT_USD = 42.5
+MODAL_ACCOUNT_CHECKED = "2026-12-23"
+MODAL_CREDIT_NOTE = (f"Modal's $30/month Starter credit applies only with a payment method on file; without one it is "
+                     f"${MODAL_NO_CARD_CREDIT_USD:g}/month and the usage limit is fixed at ${MODAL_NO_CARD_CREDIT_USD:g} "
+                     f"(adding a card makes a ~$0.50 authorization). With a card the default workspace usage limit is "
+                     f"${MODAL_DEFAULT_USAGE_LIMIT_USD:.2f} - above the credit, so up to $12.50 is billed to the card - "
+                     f"and Modal raises it automatically after $10 of charges is paid: lower it to $30 in the Modal "
+                     f"dashboard (usage limit) so nothing is billed to the card (seen on a real account "
+                     f"{MODAL_ACCOUNT_CHECKED}).")
 
 
 # ---- workloads -------------------------------------------------------------------------

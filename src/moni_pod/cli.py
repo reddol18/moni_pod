@@ -233,11 +233,14 @@ def cmd_list(args: argparse.Namespace) -> int:
     """Read-only catalog: so an agent never needs the API key to look up GPUs (task 0002)."""
     from . import catalog
     backend = getattr(args, "backend", "runpod")
+    st = settings.load()
+    credit = st.modal_monthly_credit_usd
     if backend == "modal":  # static table: no key, no network (ADR-0012 stage 0)
         if args.json:
-            print(json.dumps({"backend": "modal", "static": True, "gpus": catalog.modal_rows(args.min_vram)}, indent=2))
+            print(json.dumps({"backend": "modal", "static": True, "monthly_credit_usd": credit,
+                              "gpus": catalog.modal_rows(args.min_vram, credit)}, indent=2))
         else:
-            print(catalog.render_modal_list(args.min_vram, settings.load().session_budget_usd))
+            print(catalog.render_modal_list(args.min_vram, st.session_budget_usd, credit))
         return 0
     client = _client()
     offers, checked = catalog.gpu_offers(client, args.count)
@@ -249,13 +252,14 @@ def cmd_list(args: argparse.Namespace) -> int:
     if args.json:
         out = {"stock_checked": checked, "balance": balance, "gpus": [o.__dict__ for o in offers]}
         if backend == "all":
-            out["modal"] = {"static": True, "gpus": catalog.modal_rows(args.min_vram)}
+            out["modal"] = {"static": True, "monthly_credit_usd": credit,
+                            "gpus": catalog.modal_rows(args.min_vram, credit)}
         print(json.dumps(out, indent=2))
         return 0
     print(catalog.render_list(offers, checked, count=args.count, min_vram=args.min_vram, show_all=args.all,
                               balance=balance))
     if backend == "all":
-        print("\n" + catalog.render_modal_list(args.min_vram, settings.load().session_budget_usd))
+        print("\n" + catalog.render_modal_list(args.min_vram, st.session_budget_usd, credit))
     return 0
 
 
