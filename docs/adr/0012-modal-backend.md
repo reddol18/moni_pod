@@ -2,7 +2,9 @@
 
 - Status: **accepted (user decisions 2026-12-09); stage 0-1 to implement next** — see "User decisions", which
   override the proposal text below where they differ (notably Q4: `ask`, not deny). *2026-12-23: stage 0-1 built;
-  after dogfood #13 the user accepted a minimal stage 2 and no stage 3 — see "Decision on stages 2-3".*
+  after dogfood #13 the user accepted a minimal stage 2 and no stage 3 — see "Decision on stages 2-3".
+  Revised the same day: Modal runs through moni-pod with approval tokens, ledger, budget and reconcile (0.3.0) — see
+  "Revision (2026-12-23, user decision)".*
 - Trigger: https://github.com/reddol18/moni_pod/issues/4 ("Proposal: support Modal as a GPU backend")
 - Related: https://github.com/reddol18/moni_pod/issues/7 (cost per result; per-second serverless vs warm-pod idle cost)
 - Sources (read 2026-12-09): https://modal.com/docs/guide/billing, https://modal.com/pricing,
@@ -379,6 +381,75 @@ Replaces the phase 2-3 rows of the Question 3 table.
   lowered to $30) already cover the spending path.
 - Alternatives considered: full stage 3 (more code and a second gate for little saved money); no stage 2 (Modal
   spend stays invisible to the session budget and `status`).
+
+## Revision (2026-12-23, user decision)
+
+Requested by the user after dogfood #13 (https://github.com/reddol18/moni_pod/issues/21 part A; it also covers
+https://github.com/reddol18/moni_pod/issues/20). It revises the "Do not build stage 3" bullet above **in part**: Modal
+runs that go through moni-pod with an approval token are added. The rest of that decision stands: there is still no
+start/stop/extend/TTL for Modal, because containers stop by themselves. The history above is kept as it was. The
+backend advisor (issue 21 part B, `advise`) comes later.
+
+What changes against the earlier text:
+- Decision 6 recommended no `/moni-pod:...` token for agent-run Modal. That still holds for a raw `modal run`
+  (prompt only, unchanged). The new gated path is a separate, opt-in way to run a Modal app: the user types
+  `/moni-pod:modal-run`, which mints the token, exactly like `/moni-pod:gpu-start`.
+- "Arbitrary `modal run` ... locked, not wrapped" (Question 3, Decision item 3): `modal run` of a user script is now
+  also wrappable. The quote rests on an estimate, not on an enforced limit, and says so (see "Alternatives": "wrap
+  `modal run` in the gate ... with the quote marked unenforced").
+
+Built in 0.3.0:
+- **`moni-pod modal-run <script.py[::fn]> [--gpu] [--workload --count | --minutes] [--budget] [--dry-run] [-- args]`**
+  and the user-only slash command `/moni-pod:modal-run` (`disable-model-invocation: true`).
+  - GPU: `--gpu`, else a text scan of the script for one `gpu="..."` literal (several or none → refused, pass
+    `--gpu`; `H100:2` counts GPUs). The script is never imported or run by moni-pod.
+  - Expected time and $: estimate's Modal row for `--workload`/`--count` (Modal-measured timings first, M/A tags;
+    lower bound when startup is unknown) plus one scaledown tail, or `--minutes` + tail; the larger if both. GPU only.
+  - Session budget shared with RunPod pods (`start.session_committed` now adds this session's Modal runs: billed $ when
+    known, else the approved estimate); refused when estimate + committed > budget; `--budget` overrides as for pods.
+    The RunPod quote, resume, extend and the lock's "budget left" see Modal spend through the same function.
+  - Checks by existence only: `modal` on PATH, `~/.modal.toml` exists (or `MODAL_TOKEN_ID` is set; value not read).
+  - Warnings from the text scan: no `timeout=` (Modal's 300 s default applies), `scaledown_window` > 60 s (with the
+    tail's $), `min_containers`/`keep_warm` > 0.
+- **Approval token tied to one run.** Token kind `modal` (`guard.KINDS`), minted by the UserPromptExpansion hook for
+  `moni-pod:modal-run`. The approval summary (`--dry-run`, read-only towards Modal) ties the newest unused token to a
+  fingerprint of: absolute script path, `::function`, sha256 of the script content, args, GPU and count, workload,
+  count, minutes, budget. The run consumes only a token with that fingerprint; a different script, edited content,
+  other args or another GPU is refused, and a token tied to one run cannot be re-tied to another (the user types the
+  command again). A refused summary ties nothing. Why tie at the summary and not at mint time: the slash command's
+  free-text arguments are not a reliable spec; the summary is what the user sees and confirms.
+- **Run.** The token is consumed, a ledger entry (status RUNNING) is written before anything starts, then the user's
+  own `modal run <script> <args>` runs as a subprocess with its output streamed. The app id comes from the
+  `https://modal.com/apps/<workspace>/<env>/ap-...` line; only `ap-...` is stored, and the workspace segment of Modal
+  dashboard URLs is replaced by `<workspace>` in everything moni-pod echoes. At the end: `ended_at`, exit code and
+  status DONE (exit 0), FAILED (non-zero) or INTERRUPTED (Ctrl+C; `modal run` gets the same Ctrl+C and stops its app,
+  moni-pod waits up to 60 s, then terminates it). Args are stored with secret-looking option values redacted.
+- **Ledger.** `ledger.json` gets a `modal_runs` list beside `pods` (`ledger.ModalRun`); pod writes keep it and Modal
+  writes keep the pods. Modal runs are never PodRecords, so RunPod sync never touches them.
+- **`status`** shows Modal runs (this session, plus the last 7 days, at most 10 others) after the pods, and
+  "Session budget: $X of $Y committed (RunPod pods + Modal runs)" when the session is known.
+- **`reconcile`** (`--backend runpod|modal|all`, default all; Modal works without a RunPod key): one
+  `modal billing report --json --start <first UTC day> --end <day after the last>` for all Modal runs not final yet,
+  `cost` (a string in the JSON) summed per `object_id` = app id (an app crossing UTC midnight has one row per day).
+  Only ids and amounts are kept (`description`/`environment` dropped). **Provisional → final**: final when a later
+  reconcile sees the same value and the run ended at least `STABLE_MIN_HOURS` = 1 h earlier, or when
+  `FINAL_AFTER_HOURS` = 24 h have passed since the run ended. Why: on 2026-12-23 one app went $0.0640 → $0.0667
+  minutes apart; the 1 h floor keeps two reconciles a minute apart from settling a figure that is still growing, and
+  24 h bounds how long a run stays open. Live check (read-only, 2026-12-23, `--start 2026-12-22 --end 2026-12-24`):
+  4 rows, `object_id`/`description`/`environment`/`interval_start`/`cost`; the parser gave ap-BNS8… $0.055040,
+  ap-dQwF… $0.062716, ap-9vyH… $0.066738, ap-P2do… $0.037647.
+- **Lock** (`lock.py`): `moni-pod modal-run` joins the spending CLI calls: no valid `modal` token → deny, with one →
+  `ask` whose text is computed by the hook from the command (GPU, expected time and $, budget, and whether it matches
+  the approved summary). `--dry-run` passes; a `--dry-run` or `--session` after `--` belongs to the script and does not
+  count. A raw agent `modal run/deploy/serve/shell` still asks (unchanged); volume delete and the token-file rules are
+  unchanged. The `modal run` that moni-pod starts is a child process, not an agent tool call, so PreToolUse never sees
+  it. The hook filter `*moni-pod*` already routes the gated command; `UserPromptExpansion` matcher now
+  `^moni-pod:(gpu-(start|stop|extend)|modal-run)$`.
+- Not built: start/stop/extend/TTL for Modal; a ledger entry for raw agent `modal run` (needs PostToolUse);
+  the advisor (issue 21 B).
+- Not verified: a real gated run (the first one needs the user's approval: GPU, time and $ shown first);
+  `billing_report()` itself against the live CLI (the parser was checked on the live JSON); that Ctrl+C in a Claude
+  Code tool call reaches `modal run` the same way as in a terminal.
 
 ## Open items (user decisions and checks)
 

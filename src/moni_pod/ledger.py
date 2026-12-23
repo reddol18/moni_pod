@@ -80,6 +80,53 @@ class PodRecord:
         return asdict(self)
 
 
+MODAL_RUNNING = "RUNNING"
+MODAL_DONE = "DONE"  # `modal run` exited 0
+MODAL_FAILED = "FAILED"  # non-zero exit (the app may have run and billed for a while)
+MODAL_INTERRUPTED = "INTERRUPTED"  # Ctrl+C while it ran
+
+
+@dataclass
+class ModalRun:
+    """One `moni-pod modal-run` (issue 21 A / issue 20): kept beside the pods in ledger.json under "modal_runs".
+    Never holds the Modal workspace name, the token or a secret-looking argument value."""
+    run_id: str  # local id, e.g. "mr-1a2b3c4d"
+    session_id: str
+    script: str  # as given, e.g. "dogfood/x/modal_app.py::main"
+    args: list[str]  # after `--`, secret-looking values redacted
+    gpu: str  # Modal name from the price table, e.g. "L40S"
+    gpu_count: int
+    rate_per_hr: float  # static Modal $/h x count at the time of the run
+    started_at: str
+    est_usd: float  # the approved estimate
+    est_sec: float | None = None
+    est_tag: str = "A"  # M = every part measured, A = some part assumed
+    workload: str | None = None
+    count: int | None = None
+    budget_usd: float | None = None
+    token_id: str | None = None
+    app_id: str | None = None  # "ap-..." from the "View run at" line
+    ended_at: str | None = None
+    exit_code: int | None = None
+    status: str = MODAL_RUNNING
+    billed_usd: float | None = None  # `modal billing report --json`, sum of `cost` for this app id
+    billed_checked_at: str | None = None
+    billed_final: bool = False  # False while the figure may still grow (ADR-0012 revision)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ModalRun":
+        known = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @property
+    def spend_usd(self) -> float:
+        """What counts against the session budget: billed when known, else the approved estimate."""
+        return self.billed_usd if self.billed_usd is not None else self.est_usd
+
+
 LedgerLockTimeout = LockTimeout  # backwards-compatible name
 
 
@@ -90,22 +137,52 @@ class Ledger:
         self.lock_path = self.home / "ledger.lock"
 
     # ---- read -------------------------------------------------------------
-    def load(self) -> dict[str, PodRecord]:
+    def _raw(self) -> dict:
         if not self.path.exists():
             return {}
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        return {pid: PodRecord.from_dict(rec) for pid, rec in data.get("pods", {}).items()}
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def load(self) -> dict[str, PodRecord]:
+        return {pid: PodRecord.from_dict(rec) for pid, rec in self._raw().get("pods", {}).items()}
 
     def get(self, pod_id: str) -> PodRecord | None:
         return self.load().get(pod_id)
+
+    def load_modal(self) -> list[ModalRun]:
+        """Modal runs, oldest first (issue 21 A)."""
+        return [ModalRun.from_dict(r) for r in self._raw().get("modal_runs", []) if isinstance(r, dict)]
 
     # ---- write ------------------------------------------------------------
     def _locked(self, timeout: float = 10.0):
         return file_lock(self.lock_path, timeout)
 
-    def _save(self, pods: dict[str, PodRecord]) -> None:
+    def _save(self, pods: dict[str, PodRecord], modal_runs: list[ModalRun] | None = None) -> None:
+        """Pod writes keep the Modal runs as they are (and the other way round)."""
+        if modal_runs is None:
+            modal_runs = self.load_modal()
         payload = {"version": SCHEMA_VERSION, "pods": {pid: r.to_dict() for pid, r in pods.items()}}
+        if modal_runs:
+            payload["modal_runs"] = [r.to_dict() for r in modal_runs]
         write_json_atomic(self.path, payload)
+
+    def add_modal(self, run: ModalRun) -> None:
+        with self._locked():
+            runs = self.load_modal()
+            runs.append(run)
+            self._save(self.load(), runs)
+
+    def update_modal(self, run_id: str, **fields) -> ModalRun:
+        with self._locked():
+            runs = self.load_modal()
+            for r in runs:
+                if r.run_id == run_id:
+                    for k, v in fields.items():
+                        if k not in ModalRun.__dataclass_fields__:
+                            raise AttributeError(k)
+                        setattr(r, k, v)
+                    self._save(self.load(), runs)
+                    return r
+            raise KeyError(run_id)
 
     def upsert(self, record: PodRecord) -> None:
         with self._locked():

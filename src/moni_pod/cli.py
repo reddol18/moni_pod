@@ -67,12 +67,18 @@ def cmd_status(args: argparse.Namespace) -> int:
                     errors.append(f"could not read billing: {e}")
 
     session_id = current_session(args.session)
+    st = settings.load()
     rep = status.build(now, ledger_pods, live, session_id=session_id,
-                       stale_stopped_hours=settings.load().stale_stopped_hours)
+                       stale_stopped_hours=st.stale_stopped_hours)
     rep.session_id = session_id
     rep.errors = errors
     rep.billed_today_usd = billed_today
     rep.account = account
+    modal_runs = Ledger().load_modal()  # issue 21 A: Modal runs next to the pods, ledger only
+    rep.modal = status.modal_rows(now, modal_runs, session_id)
+    if session_id:
+        rep.session_budget_usd = st.session_budget_usd
+        rep.session_committed_usd = round(start_mod.session_committed(ledger_pods, session_id, now, modal_runs), 4)
     if args.json:
         print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
     else:
@@ -440,10 +446,77 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_reconcile(args: argparse.Namespace) -> int:
-    for s in stop_mod.reconcile(client=_client()):
-        print(stop_mod.render(s))
-    return 0
+def cmd_reconcile(args: argparse.Namespace, client=None, modal_report=None) -> int:
+    """RunPod pods (needs the key) and Modal runs (issue 20: `modal billing report --json`, read-only)."""
+    from . import modal_run
+    rc = 0
+    backend = getattr(args, "backend", "all")
+    if backend in ("runpod", "all"):
+        if client is None and not config.load_api_key():
+            if backend == "runpod":
+                raise SystemExit(config.key_not_found_message())
+            print("RunPod: skipped (" + config.KEY_NAME + " not found)")
+        else:
+            for s in stop_mod.reconcile(client=client or _client()):
+                print(stop_mod.render(s))
+    if backend in ("modal", "all"):
+        pending = [r for r in Ledger().load_modal() if not r.billed_final and r.status != "RUNNING"]
+        if pending:
+            try:
+                kw = {"report": modal_report} if modal_report else {}
+                for s in modal_run.reconcile(**kw):
+                    print(modal_run.render_settlement(s))
+            except (RuntimeError, ValueError) as e:
+                print(f"Modal: could not read billing: {e}")
+                rc = 2
+        elif backend == "modal":
+            print("Modal: no runs waiting for a billed figure.")
+    return rc
+
+
+def cmd_modal_run(args: argparse.Namespace, runner=None) -> int:
+    """Issue 21 A: a Modal run the user approved with /moni-pod:modal-run (single-use token tied to this exact run by
+    the --dry-run approval summary), checked against the shared session budget and recorded in the ledger."""
+    from . import modal_run
+    session = current_session(args.session)
+    p = modal_run.plan(args.script, args.script_args, gpu=args.gpu, workload=args.workload, count=args.count,
+                       minutes=args.minutes, budget=args.budget, session_id=session, settings=settings.load())
+    if args.dry_run:
+        tok, err = None, None
+        try:
+            tok = modal_run.bind_approval(p, session)
+        except guard.TokenError as e:
+            err = str(e)
+        if args.json:
+            print(json.dumps({**p.to_dict(), "approval": tok.id if tok else None, "approval_error": err}, indent=2))
+        else:
+            print(modal_run.render(p))
+            if p.ok:
+                if tok:
+                    print(f"Approval: {tok.id} from /moni-pod:modal-run is now tied to exactly this run (script, its "
+                          f"content, args, GPU), valid until {tok.expires} UTC. After the user confirms, run the same "
+                          "command without --dry-run.")
+                elif err:
+                    print(f"NOT APPROVED: {err}")
+                else:
+                    print("No approval yet: the user types /moni-pod:modal-run (single use, 15 min).")
+        return 0 if p.ok and not err else 2
+    print(modal_run.render(p))
+    if not p.ok:
+        print("NOT RUN: refused (see above). Nothing was started.")
+        return 2
+    try:
+        kw = {"runner": runner} if runner else {}
+        run = modal_run.execute(p, session_id=session, **kw)
+    except (modal_run.ModalRunRefused, guard.TokenError) as e:
+        print(f"NOT RUN: {e} Nothing was started.")
+        return 2
+    print(f"MODAL RUN {run.status}: app {run.app_id or 'id not seen'}, exit {run.exit_code}, estimate "
+          f"${run.est_usd:.3f}. The billed figure comes from `moni-pod reconcile` (a few minutes after the run; "
+          "provisional at first).")
+    if run.status == "DONE":
+        return 0
+    return 130 if run.status == "INTERRUPTED" else (run.exit_code or 1)
 
 
 def cmd_extend(args: argparse.Namespace) -> int:
@@ -494,6 +567,24 @@ def explain_spend(sub: str, argv: list[str], session_id: str) -> str:
         rate = (rec.cost_per_hr + rec.running_disk_per_hr) if rec else 0.0
         return (f"EXTEND {rec.name if rec else a.pod} by {a.hours:g} h; extra cost up to ${a.hours * rate:.2f} "
                 f"(${rate:.3f}/h).")
+    if sub == "modal-run":
+        from . import modal_run
+        a = parse_args(["modal-run", *argv])
+        p = modal_run.plan(a.script, a.script_args, gpu=a.gpu, workload=a.workload, count=a.count, minutes=a.minutes,
+                           budget=a.budget, session_id=session_id, settings=settings.load())
+        tok = guard.find_valid("modal", session_id)
+        match = ("matches the approved summary" if tok and tok.bound == p.fingerprint else
+                 "does NOT match an approved summary - it will be refused")
+        gpu = f"Modal {p.gpu}" + (f" x{p.gpu_count}" if p.gpu_count > 1 else "") if p.gpu else "unknown GPU"
+        cost = (f"expected {'>=' if p.est_lower_bound else ''}{(p.est_sec or 0) / 60:.1f} min, "
+                f"{'>=' if p.est_lower_bound else ''}${p.est_usd:.3f} ({p.est_tag})" if p.est_usd is not None
+                else "cost unknown")
+        text = (f"MODAL RUN `modal run {p.script}" + (" " + " ".join(modal_run.redact_args(p.args)) if p.args else "")
+                + f"` on {gpu}, {cost}. Session budget ${p.budget_usd:.2f} (RunPod + Modal), already committed "
+                f"${p.session_committed_usd:.2f}. Stops when the script ends; {match}.")
+        if p.problems:
+            text += " REFUSED: " + "; ".join(p.problems)
+        return text
     return ""
 
 
@@ -654,8 +745,24 @@ def build_parser() -> argparse.ArgumentParser:
     sl = sub.add_parser("statusline", help="one line for the Claude Code status line (ledger only)")
     sl.set_defaults(func=lambda a: (print(notify.statusline()), 0)[1])
 
-    rc = sub.add_parser("reconcile", help="re-read RunPod billing for unsettled pods; close terminated ones")
+    rc = sub.add_parser("reconcile", help="re-read RunPod billing for unsettled pods (close terminated ones) and "
+                                          "Modal billing for Modal runs (read-only)")
+    rc.add_argument("--backend", choices=["runpod", "modal", "all"], default="all")
     rc.set_defaults(func=cmd_reconcile)
+
+    mr = sub.add_parser("modal-run", help="run `modal run <script>` approved by the user's /moni-pod:modal-run "
+                                          "(budget check, ledger); `--dry-run` = approval summary only",
+                        usage="moni-pod modal-run SCRIPT[::function] [options] [-- script args]")
+    mr.add_argument("script", help="Modal app file, optionally ::function (as for `modal run`)")
+    mr.add_argument("--session", help=f"Claude Code session id (default: ${SESSION_ENV})")
+    mr.add_argument("--gpu", help="Modal GPU, e.g. L40S, A100-80GB, H100:2 (default: the gpu=\"...\" in the script)")
+    mr.add_argument("--workload", help="workload id for the estimate (see `moni-pod estimate`)")
+    mr.add_argument("--count", type=int, default=1, help="results the run makes (with --workload)")
+    mr.add_argument("--minutes", type=float, help="expected run time in minutes (instead of / on top of --workload)")
+    mr.add_argument("--budget", type=float, help="session budget USD; default from settings")
+    mr.add_argument("--dry-run", action="store_true", help="approval summary only; ties a pending approval to it")
+    mr.add_argument("--json", action="store_true", help="with --dry-run")
+    mr.set_defaults(func=cmd_modal_run, script_args=[])
 
     h = sub.add_parser("hook", help="Claude Code hook entry point (reads event JSON on stdin)")
     h.add_argument("event", choices=["user-prompt-expansion", "pre-tool-use", "session-start", "session-end"])
@@ -663,10 +770,23 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """`modal-run SCRIPT [options] -- a b c`: everything after the first `--` goes to the script unparsed."""
+    argv = list(argv)
+    extra: list[str] = []
+    if argv and argv[0] == "modal-run" and "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
+    args = build_parser().parse_args(argv)
+    if args.command == "modal-run":
+        args.script_args = extra
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    args = build_parser().parse_args(argv)
+    args = parse_args(sys.argv[1:] if argv is None else argv)
     return args.func(args)
 
 

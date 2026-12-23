@@ -19,6 +19,7 @@ Pod의 시작과 종료는 사용자가 명령으로 직접 하고, 에이전트
 /moni-pod:gpu-status            # 켜진/정지된 Pod, 남은 시간, 누적 요금, 정지 후에도 나가는 디스크 요금, SSH 주소
 /moni-pod:gpu-extend pod-1 1h   # 자동 정지 시각 연장 (추가 비용 먼저 확인)
 /moni-pod:gpu-stop pod-1        # "결과 파일 회수했나?" -> 정지 또는 삭제 -> 최종 요금과 청구액 대조
+/moni-pod:modal-run app.py      # Modal: GPU·예상 시간·예상 $ -> 사용자 확인 -> `modal run`, 장부 기록·예산 반영
 ```
 
 ## 왜 만들었나
@@ -105,6 +106,33 @@ Claude 프로젝트 폴더.
   "정지됐을 가능성 높음, 확인 안 됨"으로 보여 주며 추정 요금도 그 시각까지만 셉니다. 둘 다 알리기만 하고, 정지나
   삭제는 하지 않습니다.
 
+## Modal
+
+moni-pod는 [Modal](https://modal.com) 실행(초 단위 과금 서버리스 GPU)도 다룹니다
+([ADR-0012](docs/adr/0012-modal-backend.md)). 필요한 것: PATH에 있는 `modal` CLI, 사용자가 직접 자기 터미널에서
+한 `modal setup`. moni-pod는 `~/.modal.toml`이 있는지만 확인하고, 읽거나 출력하거나 복사하지 않습니다.
+
+| 항목 | RunPod | Modal |
+|---|---|---|
+| 가격·결과물당 비용 | `/moni-pod:gpu-list`, `/moni-pod:gpu-estimate` (실시간) | `--backend modal\|all` (날짜 붙은 고정 표) |
+| 사용자 승인 후 시작 | `/moni-pod:gpu-start` (견적, 1회용 토큰) | `/moni-pod:modal-run` (요약, 그 실행 하나에만 묶이는 1회용 토큰) |
+| 세션 예산 | 공용: RunPod Pod + Modal 실행 | 공용 |
+| 장부와 `/moni-pod:gpu-status` | Pod | Modal 실행 (앱 id, GPU, 시간, 추정치, 청구액) |
+| 청구액 | `moni-pod reconcile` (RunPod 청구) | `moni-pod reconcile` (`modal billing report --json`) |
+| 자동 정지 | Pod 안 TTL 타이머 | 필요 없음: 컨테이너가 스스로 내려감 |
+| 에이전트가 직접 실행 | 거부 | `modal run/deploy/serve/shell`은 매번 사용자에게 물음 |
+
+`/moni-pod:modal-run <script.py> [-- 인자]`: 에이전트가 승인 요약(`moni-pod modal-run ... --dry-run`)을 보여 줍니다.
+GPU(스크립트의 `gpu="..."` 또는 `--gpu`), 예상 시간과 비용(`--workload`/`--count`로 직접 잰 Modal 시간(M) 또는
+가정값(A)을 쓰거나 `--minutes`), 남은 세션 예산이 나옵니다. 이 요약이 1회용 승인을 그 실행 하나에 묶습니다.
+다른 스크립트, 내용이 바뀐 스크립트, 다른 인자, 다른 GPU는 거부됩니다. 사용자가 확인하면 moni-pod가 사용자의
+`modal run`을 실행하고 출력을 그대로 흘려 보냅니다(대시보드 URL의 워크스페이스 이름은 가림). 앱 id·시작·끝·종료
+상태를 기록하고(Ctrl+C는 중단으로 기록), `moni-pod reconcile`이 청구액을 읽기 전까지 추정치를 세션 예산에
+넣습니다. Modal 청구액은 실행 뒤 한동안 조금씩 늘어나므로, 뒤의 reconcile이 같은 값을 다시 볼 때(실행 후 1시간
+이상) 또는 24시간이 지날 때까지 "잠정"으로 표시합니다. 스크립트에 `timeout=`이 없거나(Modal 기본 300초 적용)
+`scaledown_window`가 60초를 넘으면 요약에 경고가 붙습니다. 카드로 청구되지 않게 Modal 워크스페이스 사용 한도를
+$30로 낮춰 두세요.
+
 ## 한계
 
 알려진 빈틈입니다. 모두 개발 중에 확인했고 [`docs/adr/`](docs/adr)와 [`docs/reports/`](docs/reports)에 기록돼 있습니다.
@@ -118,7 +146,11 @@ Claude 프로젝트 폴더.
   구현하지 않았습니다([ADR-0006](docs/adr/0006-stock-lookup-and-key-access.md), [ADR-0007](docs/adr/0007-ssh-info-in-status.md)).
 - 셸 리다이렉트로 `~/.moni_pod`에 쓰면 승인 토큰을 위조할 수 있습니다. 그래도 지출 호출마다 뜨는 권한 확인 창은
   막아 줍니다([ADR-0002](docs/adr/0002-lock-mechanism.md)).
-- Pod만 다룹니다. 서버리스 엔드포인트와 네트워크 볼륨은 잠그지도 추적하지도 않습니다.
+- RunPod은 Pod만 다룹니다. RunPod 서버리스 엔드포인트와 네트워크 볼륨은 잠그지도 추적하지도 않습니다.
+- Modal은 `/moni-pod:modal-run`을 거친 실행만 기록하고 예산에 넣습니다. 에이전트가 직접 띄운 `modal run`은 사용자에게
+  묻지만 기록되지 않고, 파일 안에서 modal을 import하는 `python my_job.py`는 아예 보이지 않습니다. Modal 코드의
+  timeout은 moni-pod가 강제할 수 없습니다. Modal 추정치는 GPU만 셉니다(Modal은 CPU·메모리도 과금). `reconcile`이
+  읽는 청구액에는 전부 들어 있습니다.
 - 추정치는 생성 시점 단가를 쓰며, 커뮤니티 가격은 바뀔 수 있습니다. RunPod 청구 내역은 몇 시간 늦게 올라오므로
   `/gpu-status`는 계정 잔액과 현재 지출 속도를 실시간 기준으로 씁니다.
 - TTL은 컨테이너 시작부터 셉니다. 그 전의 이미지 다운로드 시간은 과금될 수 있습니다.
@@ -129,6 +161,23 @@ Claude 프로젝트 폴더.
 - 0.1.1 이전에 만든 Pod는 예전 타이머 방식(명령줄에 스크립트)을 그대로 쓰므로 `pkill -f curl`에 타이머가 죽을 수 있습니다.
 
 ## 변경 내역
+
+**0.3.0** (2026-12-23) — moni-pod를 거치는 Modal 실행
+([이슈 21](https://github.com/reddol18/moni_pod/issues/21) A, [이슈 20](https://github.com/reddol18/moni_pod/issues/20)):
+
+- `/moni-pod:modal-run`과 `moni-pod modal-run <script.py[::fn]> [--gpu] [--workload --count | --minutes] [--budget]
+  [--dry-run] [-- 인자]`: `/gpu-start`와 같은 승인 방식입니다. GPU·예상 시간·예상 $(M/A)를 담은 승인 요약, 그 실행
+  하나(스크립트 경로와 내용, 인자, GPU)에만 묶이는 1회용 토큰, RunPod Pod와 함께 쓰는 세션 예산을 거친 뒤 사용자의
+  `modal run`을 실행하고 장부에 기록합니다(앱 id, GPU, 시작/끝, 추정치, 종료 상태, 중단 표시). 워크스페이스 이름은
+  저장하지 않고 출력에서도 가립니다.
+- `/moni-pod:gpu-status`가 Modal 실행(이 세션과 최근 7일)과 RunPod·Modal을 합친 세션 예산 사용액을 보여 줍니다.
+  잠금 확인 창의 남은 예산에도 Modal 실행이 들어갑니다.
+- `moni-pod reconcile [--backend runpod|modal|all]`이 `modal billing report --json`에서 앱 id별 청구액을 채웁니다
+  (뒤의 reconcile이 실행 1시간 이후 같은 값을 보거나 24시간이 지나기 전까지는 잠정). RunPod 키가 없어도 Modal은
+  정산합니다.
+- 잠금: 유효한 승인 없는 `moni-pod modal-run`은 거부, 승인이 있으면 권한 확인 창(`moni-pod start`와 같음). 에이전트가
+  직접 실행하는 `modal run/deploy/serve/shell`은 여전히 매번 묻고, 토큰 파일 규칙은 그대로입니다.
+- 만들지 않은 것: Modal 시작/정지/연장/TTL(컨테이너가 스스로 내려감), 백엔드 추천기(이슈 21 B).
 
 **0.2.4** (2026-12-23) — Modal 계정 확인 결과와 Modal 벤치마크
 ([이슈 13](https://github.com/reddol18/moni_pod/issues/13)):

@@ -210,7 +210,7 @@ def test_modal_rows_per_second_and_session_budget():
     e2 = build(w=WAN, offers=WAN_OFFERS, count=3, backend="modal", budget=10, session_budget=2.0)
     assert e2.recommended is not None and e2.recommended.backend == "modal"  # explicit --budget wins
     text = estimate.render(e2)
-    assert "not startable from moni-pod yet (stage 2+)" in text and "STOCK NOT CHECKED" not in text
+    assert "run it with /moni-pod:modal-run" in text and "STOCK NOT CHECKED" not in text
     assert "Modal prices are static" in text and "n/a" in text
 
 

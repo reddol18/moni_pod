@@ -1,8 +1,10 @@
 """PreToolUse lock (ADR-0002). The hook does not judge spending; it only locks.
 
-- Our CLI's spending calls (`moni-pod start|extend`, `moni-pod stop --action terminate`):
+- Our CLI's spending calls (`moni-pod start|extend`, `moni-pod stop --action terminate`, and since 0.3.0
+  `moni-pod modal-run` without `--dry-run`, token minted by /moni-pod:modal-run):
   no valid user-minted token → deny; with one → **ask** (key 2: Claude Code's own permission prompt,
-  which M4 showed is raised in every permission mode incl. bypassPermissions and auto).
+  which M4 showed is raised in every permission mode incl. bypassPermissions and auto). The `modal run` that
+  `moni-pod modal-run` starts is its own subprocess, not an agent tool call, so this hook never sees it.
 - Every other create/start/restart/terminate path → deny: RunPod MCP tools, runpodctl, raw REST/GraphQL.
 - Stopping is never blocked (it only lowers spend).
 - Writes to ~/.moni_pod (ledger, tokens) by the agent → deny (no self-issued approvals).
@@ -24,7 +26,7 @@ from typing import Callable
 
 from . import guard
 
-GATE = {"start": "/moni-pod:gpu-start", "stop": "/moni-pod:gpu-stop", "extend": "/moni-pod:gpu-extend"}
+GATE = dict(guard.GATE_COMMAND)  # start/stop/extend + modal (issue 21 A: /moni-pod:modal-run)
 
 MCP_RUNPOD = re.compile(r"^mcp__.*runpod.*__(?P<tool>[\w-]+)$", re.I)
 MCP_DENY = {"create-pod", "delete-pod", "update-pod", "create-cluster", "update-cluster", "delete-cluster"}
@@ -45,7 +47,7 @@ GQL_MUTATION = re.compile(
 LEDGER_PATH = re.compile(r"\.moni_pod[\\/]", re.I)
 WRITEISH = re.compile(r">|\b(?:rm|del|mv|cp|tee|sed\s+-i|Remove-Item|Set-Content|Add-Content|Out-File|Move-Item|"
                       r"Copy-Item|New-Item)\b", re.I)
-OUR_CLI = re.compile(r"\bmoni-pod(?:\.exe)?\s+(?P<sub>start|stop|extend)\b(?P<rest>[^;&|]*)")
+OUR_CLI = re.compile(r"\bmoni-pod(?:\.exe)?\s+(?P<sub>start|stop|extend|modal-run)(?![\w-])(?P<rest>[^;&|]*)")
 
 # ---- Modal (ADR-0012 stage 1, user decision 6) ------------------------------------------------
 # Spending Modal CLI verbs, also as `python -m modal <verb>` / `uv run modal <verb>` (the text "modal <verb>" is there).
@@ -220,7 +222,9 @@ def session_budget_left(session_id: str) -> float | None:
         from . import settings
         from .ledger import Ledger, utcnow
         from .start import session_committed
-        return settings.load().session_budget_usd - session_committed(Ledger().load(), session_id, utcnow())
+        led = Ledger()
+        return settings.load().session_budget_usd - session_committed(led.load(), session_id, utcnow(),
+                                                                       led.load_modal())
     except Exception:  # the prompt must still be raised; the figure is only informative
         return None
 
@@ -295,6 +299,12 @@ def check_shell(command: str, session_id: str, explain: Callable[[str, list[str]
     for c in calls:
         args = _split(c.group("rest"))
         sub = c.group("sub")
+        if sub == "modal-run":
+            own = args[:args.index("--")] if "--" in args else args  # after `--`: the script's own args
+            if "--dry-run" in own:
+                continue  # the approval summary: read-only (it only ties a pending approval to the run)
+            spending.append((sub, args))
+            continue
         if sub == "start" and "--dry-run" in args:
             continue
         if sub == "stop" and _opt(args, "--action") != "terminate":
@@ -305,8 +315,8 @@ def check_shell(command: str, session_id: str, explain: Callable[[str, list[str]
     if len(spending) > 1:
         return deny("run one spending moni-pod command at a time.")
     sub, args = spending[0]
-    kind = "stop" if sub == "stop" else sub
-    claimed = _opt(args, "--session")
+    kind = {"stop": "stop", "modal-run": "modal"}.get(sub, sub)
+    claimed = _opt(args[:args.index("--")] if "--" in args else args, "--session")
     if claimed and session_id and claimed != session_id:
         return deny("--session must be this Claude Code session's id.")
     if guard.find_valid(kind, session_id) is None:

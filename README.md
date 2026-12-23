@@ -19,6 +19,7 @@ or start a pod is locked; and each pod stops itself when the agreed time runs ou
 /moni-pod:gpu-status            # running/stopped pods, TTL left, cost so far, disk still billing, SSH address
 /moni-pod:gpu-extend pod-1 1h   # push back the auto-stop, extra cost confirmed first
 /moni-pod:gpu-stop pod-1        # "results copied off?" -> stop or delete -> final cost vs billing
+/moni-pod:modal-run app.py      # Modal: GPU, expected time and $ -> you confirm -> `modal run`, recorded and budgeted
 ```
 
 ## Why
@@ -108,6 +109,34 @@ lower it ([RunPod billing docs](https://docs.runpod.io/accounts-billing/billing)
   the list is marked "ledger only" and a pod past its auto-stop time is shown as "probably stopped, not verified" with
   its estimate stopped at that time. Both warnings only warn; neither stops or deletes anything.
 
+## Modal
+
+moni-pod also covers [Modal](https://modal.com) runs (serverless GPUs billed per second;
+[ADR-0012](docs/adr/0012-modal-backend.md)). Requirements: the `modal` CLI on PATH and `modal setup` done by you in
+your own terminal. moni-pod checks only that `~/.modal.toml` exists; it never reads, prints or copies it.
+
+| What | RunPod | Modal |
+|---|---|---|
+| Prices and cost per result | `/moni-pod:gpu-list`, `/moni-pod:gpu-estimate` (live) | `--backend modal\|all` (static, dated table) |
+| Start with your approval | `/moni-pod:gpu-start` (quote, single-use token) | `/moni-pod:modal-run` (summary, single-use token tied to that exact run) |
+| Session budget | shared: RunPod pods + Modal runs | shared |
+| Ledger and `/moni-pod:gpu-status` | pods | Modal runs (app id, GPU, time, estimate, billed $) |
+| Billed figure | `moni-pod reconcile` (RunPod billing) | `moni-pod reconcile` (`modal billing report --json`) |
+| Auto-stop | TTL watchdog in the pod | none needed: containers stop by themselves |
+| Agent runs it directly | denied | `modal run/deploy/serve/shell` always asks you |
+
+`/moni-pod:modal-run <script.py> [-- args]`: the agent shows an approval summary (`moni-pod modal-run ... --dry-run`)
+with the GPU (from `gpu="..."` in the script or `--gpu`), the expected time and cost (from `--workload`/`--count`
+using Modal timings you measured, M, or assumed ones, A; or `--minutes`) and the session budget left. The summary ties
+your single-use approval to that run: a different script, edited script content, other arguments or another GPU is
+refused. After you confirm, moni-pod runs your own `modal run` and streams its output (the workspace name in the
+dashboard URL is masked), records the app id, start, end and exit status (Ctrl+C is recorded as interrupted), and
+counts the estimate against the session budget until `moni-pod reconcile` reads the billed amount. Modal's figure
+keeps growing a little for a while after a run, so it is shown as provisional until a later reconcile sees the same
+value (at least 1 h after the run) or 24 h have passed. The summary warns when the script has no `timeout=`
+(Modal's 300 s default applies) or a `scaledown_window` over 60 s. Set Modal's workspace usage limit to $30 so nothing
+is billed to your card.
+
 ## Limits
 
 These are the known gaps. Each one was found during development and is written up in [`docs/adr/`](docs/adr) and
@@ -122,7 +151,11 @@ These are the known gaps. Each one was found during development and is written u
   not implemented ([ADR-0006](docs/adr/0006-stock-lookup-and-key-access.md), [ADR-0007](docs/adr/0007-ssh-info-in-status.md)).
 - A shell redirect into `~/.moni_pod` can forge the approval token. The native permission prompt still guards every
   spending call ([ADR-0002](docs/adr/0002-lock-mechanism.md)).
-- Pods only. Serverless endpoints and network volumes are not locked or tracked.
+- RunPod pods only. RunPod serverless endpoints and network volumes are not locked or tracked.
+- Modal: only runs through `/moni-pod:modal-run` are recorded and budgeted. A `modal run` the agent starts itself asks
+  you but is not recorded; `python my_job.py` that imports modal inside the file is not seen at all. moni-pod cannot
+  enforce a timeout on Modal code. The Modal estimate is GPU only (Modal also bills CPU and memory); the billed figure
+  from `reconcile` includes everything.
 - Estimates use the price at creation, and community prices can drift. RunPod's billing history posts hours late,
   so `/gpu-status` uses the account balance and current spend rate as the live reference.
 - The TTL counts from container start. Image pull time before that may be billed.
@@ -133,6 +166,23 @@ These are the known gaps. Each one was found during development and is written u
 - Pods created before 0.1.1 keep the old timer form (script on the command line), which `pkill -f curl` can still kill.
 
 ## Changes
+
+**0.3.0** (2026-12-23) — Modal runs through moni-pod
+([issue 21](https://github.com/reddol18/moni_pod/issues/21) part A, [issue 20](https://github.com/reddol18/moni_pod/issues/20)):
+
+- `/moni-pod:modal-run` and `moni-pod modal-run <script.py[::fn]> [--gpu] [--workload --count | --minutes] [--budget]
+  [--dry-run] [-- args]`: the same approval model as `/gpu-start` - an approval summary with GPU, expected time and $
+  (M/A), a single-use token tied to that exact run (script path and content, args, GPU), a session budget shared with
+  RunPod pods, then your own `modal run` streamed and recorded in the ledger (app id, GPU, start/end, estimate, exit
+  status; interrupted runs marked). The workspace name is never stored and is masked in the output.
+- `/moni-pod:gpu-status` lists Modal runs (this session and the last 7 days) and the session budget committed by
+  RunPod and Modal together; the lock's budget-left figure includes Modal runs.
+- `moni-pod reconcile [--backend runpod|modal|all]` fills in Modal's billed amount per app id from
+  `modal billing report --json` (provisional until a later reconcile sees the same value >= 1 h after the run, or
+  24 h have passed). Without a RunPod key it still reconciles Modal.
+- The lock: `moni-pod modal-run` without a valid approval is denied and with one raises the permission prompt (like
+  `moni-pod start`); a raw agent `modal run/deploy/serve/shell` still always asks; the token-file rules are unchanged.
+- Not built: start/stop/extend/TTL for Modal (containers stop by themselves) and the backend advisor (issue 21 part B).
 
 **0.2.4** (2026-12-23) — Modal account findings and a Modal benchmark
 ([issue 13](https://github.com/reddol18/moni_pod/issues/13)):

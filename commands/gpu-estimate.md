@@ -21,7 +21,7 @@ Run `uv run --quiet --project "${CLAUDE_PLUGIN_ROOT}" moni-pod estimate` with, a
   network volume would pin pods to; `--cloud SECURE|COMMUNITY`; `--json`;
 - `--backend runpod|modal|all` (default runpod): `all` adds Modal rows to the same table, `modal` shows Modal only
   (no RunPod key needed). Modal rows use static, assumed prices, are billed per second for cold start + N results +
-  a 60 s scaledown tail (no idle cost), and are **not startable from moni-pod yet**.
+  a 60 s scaledown tail (no idle cost). A Modal run goes through moni-pod when the user types `/moni-pod:modal-run`.
 
 Show the table to the user. Say which GPU is recommended and why, and point out the note when the cheapest GPU per
 hour is not the cheapest for the N results (both compare total cost, cold start included). `$/res w` is the warm

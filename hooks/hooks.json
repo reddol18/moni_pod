@@ -2,7 +2,7 @@
   "hooks": {
     "UserPromptExpansion": [
       {
-        "matcher": "^moni-pod:gpu-(start|stop|extend)$",
+        "matcher": "^moni-pod:(gpu-(start|stop|extend)|modal-run)$",
         "hooks": [
           {
             "type": "command",

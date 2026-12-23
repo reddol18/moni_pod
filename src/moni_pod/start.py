@@ -147,9 +147,11 @@ def _cpu_price(client: RunPodClient, cpu_id: str, vcpu: int) -> float:
     raise StartRefused(f"unknown CPU flavor {cpu_id!r}")
 
 
-def session_committed(ledger_pods: dict[str, PodRecord], session_id: str, now: datetime) -> float:
-    """Spent so far by this session's pods + what running ones can still spend before their TTL."""
-    total = 0.0
+def session_committed(ledger_pods: dict[str, PodRecord], session_id: str, now: datetime,
+                      modal_runs: list | None = None) -> float:
+    """Spent so far by this session's pods + what running ones can still spend before their TTL + this session's
+    Modal runs (billed $ when known, else the approved estimate; issue 20/21: one budget for both backends)."""
+    total = sum(r.spend_usd for r in (modal_runs or []) if r.session_id == session_id)
     for rec in ledger_pods.values():
         if rec.session_id != session_id:
             continue
@@ -213,7 +215,7 @@ def quote(spec: Spec, *, client: RunPodClient, settings: Settings, session_id: s
     ttl_sec = int(round(hours * 3600))
     running_disk = cost.running_disk_rate(disk, volume)
     max_usd = cost.max_cost(compute_rate + running_disk, ttl_sec)
-    committed = session_committed(ledger.load(), session_id, now)
+    committed = session_committed(ledger.load(), session_id, now, ledger.load_modal())
     if committed + max_usd > budget + 1e-9:
         problems.append(f"estimated max ${max_usd:.2f} + already committed this session ${committed:.2f} "
                         f"exceeds the session budget ${budget:.2f}")
@@ -503,7 +505,7 @@ def plan_resume(pod_id: str, *, hours: float | None, session_id: str, settings: 
     rate = rec.cost_per_hr + rec.running_disk_per_hr
     max_usd = rate * h
     budget = budget_usd if budget_usd is not None else settings.session_budget_usd
-    committed = session_committed(ledger.load(), session_id, now)
+    committed = session_committed(ledger.load(), session_id, now, ledger.load_modal())
     if committed + max_usd > budget + 1e-9:
         problems.append(f"estimated max ${max_usd:.2f} + already committed ${committed:.2f} exceeds the session budget ${budget:.2f}")
     warnings.append("container disk was wiped when the pod stopped; only the volume (/workspace) remains.")

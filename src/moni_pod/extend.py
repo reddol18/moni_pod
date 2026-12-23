@@ -83,7 +83,7 @@ def extend(pod_id: str, add_hours: float, *, session_id: str, client: RunPodClie
         raise ExtendRefused(f"this run would last {total_h:.2f} h, over the TTL cap of {settings.ttl_max_hours:g} h")
     extra = add_hours * (rec.cost_per_hr + rec.running_disk_per_hr)
     budget = rec.budget_usd if rec.budget_usd is not None else settings.session_budget_usd
-    committed = session_committed(ledger.load(), session_id, now)
+    committed = session_committed(ledger.load(), session_id, now, ledger.load_modal())
     if committed + extra > budget + 1e-9:
         raise ExtendRefused(f"extra up to ${extra:.2f} + committed ${committed:.2f} exceeds the session budget ${budget:.2f}")
 

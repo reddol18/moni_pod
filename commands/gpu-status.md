@@ -20,4 +20,8 @@ Show the status above to the user, in the user's language. Rules:
 - Remind the user that a stopped pod still costs disk money, and that the figures are estimates; RunPod billing is final and lags.
 - A `prefetch:` line is a model download started at `/gpu-start`; its download time is billed GPU time, shown on its
   own. To refresh it, suggest `moni-pod prefetch-status --pod <id>` (read-only, over SSH).
+- `Modal runs` lists runs made with `/moni-pod:modal-run` (this session `*`, plus recent ones). They count against the
+  same session budget: the billed $ when known, else the approved estimate. `prov.` means the billed figure may still
+  grow; suggest `moni-pod reconcile` (read-only) to refresh it. Modal containers stop by themselves - there is
+  nothing to stop.
 - If something needs action, tell the user which command to type (`/moni-pod:gpu-stop`, `/moni-pod:gpu-extend`); do not do it yourself.

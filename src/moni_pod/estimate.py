@@ -329,7 +329,7 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                      "(returned outside the GPU-billed container); a model cache on a Modal Volume is free up to "
                      f"{A.MODAL_VOLUME_FREE_GIB // 1024} TiB/month (then ${A.MODAL_VOLUME_USD_PER_GIB_MONTH.value:g}"
                      "/GiB-month); no stock data; "
-                     "not startable from moni-pod yet (stage 2+, ADR-0012).")
+                     "run one with /moni-pod:modal-run (approval token, session budget, ledger; ADR-0012 revision).")
         notes.append(A.MODAL_CREDIT_NOTE)
 
     rows.sort(key=lambda r: (not (r.fits and r.precision_ok), r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
@@ -475,7 +475,7 @@ def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count:
         out.append(Row(f"Modal {g.name}", "MODAL", vram, rate, None, fits, spr, usd_pr, first, first_min, total,
                        total_usd, meets, within, reasons,
                        usd_per_result_n=None if total_usd is None else total_usd / count, backend="modal",
-                       remarks=["not startable from moni-pod yet (stage 2+)"] + ([remark] if remark else []),
+                       remarks=["run with /moni-pod:modal-run"] + ([remark] if remark else []),
                        bf16=bf16))
     return out
 
@@ -533,8 +533,8 @@ def render(e: Estimate) -> str:
         usd_pr = f"{r.usd_per_result:.4f}" if r.usd_per_result is not None else "-"
         stock = "n/a" if r.backend == "modal" else (r.stock or "?")
         vram = f"{r.vram_gb:>3d}G" if r.vram_gb else "   ?"
-        extra = [m for m in r.remarks if not m.startswith("not startable")]
-        note = "; ".join(r.reasons + extra + (["Modal: not startable yet"] if r.backend == "modal" else []))
+        extra = [m for m in r.remarks if not m.startswith("run with /moni-pod:modal-run")]
+        note = "; ".join(r.reasons + extra)
         lines.append(f"{mark}{r.gpu[:29]:29s} {r.cloud:9s} {vram} {r.rate_per_hr:>6.2f} "
                      f"{stock:6s} {_t(r.sec_per_result):>10s} {usd_pr:>8s} {per_n:>9s} {first:>8s} {total:>7s} "
                      f"{tusd:>8s}  {note}")
@@ -552,7 +552,7 @@ def render(e: Estimate) -> str:
                      f"{lb_all}${r.total_usd:.2f}"
                      + (f" (retrieve {_dur(e.retrieve_sec.value)} of {lb_all}{_dur(r.total_sec.value)})"
                         if e.retrieve_sec is not None and r.backend == "runpod" and r.total_sec else "")
-                     + (" - Modal is not startable from moni-pod yet (stage 2+)" if r.backend == "modal" else ""))
+                     + (" - run it with /moni-pod:modal-run" if r.backend == "modal" else ""))
     elif e.cheapest_over_budget is not None:
         r = e.cheapest_over_budget
         lines.append(f"No recommendation within the budget. Cheapest option: {r.gpu} {r.cloud} - {e.count} for "

@@ -154,8 +154,8 @@ def render_modal_list(min_vram: int = 0, session_budget: float | None = None, cr
               f"scaledown_window (default {A.MODAL_SCALEDOWN_SEC.value:g} s, {A.MODAL_COLD_START_URL}).",
               f"Volumes (model cache): free up to {A.MODAL_VOLUME_FREE_GIB // 1024} TiB/month, then "
               f"${A.MODAL_VOLUME_USD_PER_GIB_MONTH.value:g}/GiB-month ({A.MODAL_PRICING_URL}).",
-              "Not startable from moni-pod yet (ADR-0012 stage 2+). Agent-run `modal run/deploy/serve/shell` always "
-              "asks you first."]
+              "Run a Modal app through moni-pod with /moni-pod:modal-run (approval, session budget, ledger, billed $ "
+              "via reconcile). Agent-run `modal run/deploy/serve/shell` outside it always asks you first."]
     if session_budget is not None:
         lines.append(f"Modal runs count against the same moni-pod session budget (${session_budget:.2f}); when you "
                      "create a Modal account, set its workspace spend budget to match.")

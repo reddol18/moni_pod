@@ -44,6 +44,55 @@ class PodRow:
     prefetch: str | None = None
 
 
+MODAL_RECENT_DAYS = 7
+MODAL_RECENT_MAX = 10
+MODAL_STALE_RUNNING_HOURS = 24  # a RUNNING entry this old lost its end (moni-pod was killed)
+
+
+@dataclass
+class ModalRow:
+    """One `moni-pod modal-run` (issue 21 A): estimate until the billed $ is known."""
+    run_id: str
+    app_id: str | None
+    this_session: bool
+    script: str
+    gpu: str
+    status: str
+    started_at: str
+    duration_sec: int | None
+    est_usd: float
+    billed_usd: float | None
+    billed_final: bool
+    notes: list[str] = field(default_factory=list)
+
+
+def modal_rows(now: datetime, runs: list, session_id: str | None) -> list[ModalRow]:
+    """This session's Modal runs plus the recent ones (last MODAL_RECENT_DAYS days, at most MODAL_RECENT_MAX)."""
+    out: list[ModalRow] = []
+    recent = []
+    for r in runs:
+        mine = bool(session_id and r.session_id == session_id)
+        started = parse_iso(r.started_at)
+        if mine or (started and (now - started).total_seconds() <= MODAL_RECENT_DAYS * 86400):
+            recent.append((mine, r))
+    recent.sort(key=lambda x: (not x[0], x[1].started_at), reverse=False)
+    mine_rows = [x for x in recent if x[0]]
+    other = sorted([x for x in recent if not x[0]], key=lambda x: x[1].started_at, reverse=True)[:MODAL_RECENT_MAX]
+    for mine, r in mine_rows + other:
+        started, ended = parse_iso(r.started_at), parse_iso(r.ended_at)
+        dur = int(((ended or now) - started).total_seconds()) if started else None
+        notes = []
+        if r.status == "RUNNING" and dur is not None and dur > MODAL_STALE_RUNNING_HOURS * 3600:
+            notes.append("no end recorded (moni-pod was stopped while it ran?) - check `modal app list`")
+        if r.billed_usd is None and r.status != "RUNNING":
+            notes.append("billed $ not read yet: `moni-pod reconcile`" if r.app_id else
+                         "no app id seen in the output: billing cannot be matched")
+        out.append(ModalRow(r.run_id, r.app_id, mine, r.script, f"Modal {r.gpu}" + (
+            f" x{r.gpu_count}" if r.gpu_count > 1 else ""), r.status, r.started_at, dur, r.est_usd, r.billed_usd,
+            r.billed_final, notes))
+    return out
+
+
 @dataclass
 class StatusReport:
     now: str
@@ -53,6 +102,9 @@ class StatusReport:
     expected_spend_per_hr: float = 0.0  # what RunPod's currentSpendPerHr should show for these pods
     account: dict | None = None  # RunPod clientBalance / currentSpendPerHr / spendLimit
     session_id: str | None = None  # the id `this_session` was decided against (issue 14); None = unknown
+    modal: list[ModalRow] = field(default_factory=list)
+    session_budget_usd: float | None = None
+    session_committed_usd: float | None = None  # RunPod pods + Modal runs of this session
 
     @property
     def running(self) -> list[PodRow]:
@@ -248,10 +300,14 @@ def render_text(rep: StatusReport) -> str:
                        "serverless, pods in other accounts/tools) are running")
     if rep.billed_today_usd:
         out.append(f"RunPod billing history today (posts hours late): ${rep.billed_today_usd:.2f}")
+    if rep.session_committed_usd is not None and rep.session_budget_usd is not None:
+        out.append(f"Session budget: ${rep.session_committed_usd:.2f} of ${rep.session_budget_usd:.2f} committed "
+                   "(RunPod pods + Modal runs)")
     for e in rep.errors:
         out.append(("  " if e.startswith("ledger synced") else "! ") + e)
     if not rep.rows:
         out.append("No pods.")
+        out += render_modal(rep.modal)
         out.append(NETWORK_VOLUME_NOTE)
         return "\n".join(out)
     out.append("")
@@ -273,5 +329,22 @@ def render_text(rep: StatusReport) -> str:
     out.append("* this session  + created by moni_pod  d = stopped-disk $/h.  Estimates; final figure comes from RunPod billing.")
     if not rep.session_id and any(r.managed for r in rep.rows):
         out.append("(session id unknown - `*` cannot be shown; pass --session or run inside Claude Code)")
+    out += render_modal(rep.modal)
     out.append(NETWORK_VOLUME_NOTE)
     return "\n".join(out)
+
+
+def render_modal(rows: list[ModalRow]) -> list[str]:
+    if not rows:
+        return []
+    out = ["", "Modal runs (moni-pod modal-run; containers stop by themselves):",
+           f"{'':2}{'app id':<26} {'GPU':<16} {'status':<11} {'time':>7} {'est $':>7} {'billed $':>14}  script"]
+    for r in rows:
+        billed = "-" if r.billed_usd is None else f"{r.billed_usd:.4f}" + ("" if r.billed_final else " prov.")
+        out.append(f"{'*' if r.this_session else ' ':<2}{(r.app_id or r.run_id)[:26]:<26} {r.gpu[:16]:<16} "
+                   f"{r.status:<11} {_dur(r.duration_sec):>7} {r.est_usd:>7.3f} {billed:>14}  {r.script}")
+        for n in r.notes:
+            out.append(f"{'':4}- {n}")
+    out.append("Modal $: billed from `modal billing report` (via `moni-pod reconcile`), else the approved estimate; "
+               "'prov.' = may still grow.")
+    return out
