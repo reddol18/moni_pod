@@ -43,7 +43,7 @@ PYTHON = "3.12"
 
 # ---- Modal side -----------------------------------------------------------------------------------------------
 # gpu= value -> (name used in moni-pod's Modal rows, $/s GPU only). Mirrors assumptions.MODAL_GPUS (modal.com/pricing,
-# checked 2026-12-09); tests/test_modal_klein4b.py fails if the two drift apart.
+# checked 2026-12-23); tests/test_modal_klein4b.py fails if the two drift apart.
 MODAL_GPUS = {
     "A10": ("A10", 0.000275),
     "L4": ("L4", 0.000206),
@@ -53,9 +53,13 @@ MODAL_GPUS = {
     "H100": ("H100", 0.001192),
     "H200": ("H200", 0.001386),
     "B200": ("B200", 0.002081),
+    "B300": ("B300", 0.002497),
+    "RTX-PRO-6000": ("RTX PRO 6000", 0.000942),
+    "T4": ("T4", 0.000150),
 }
 DEFAULT_GPU = "L40S"  # dogfood #10-B ran on a RunPod L40S
-# Below 13 GB VRAM (model card) the model does not fit without offload; A10 is 24 GB, every listed GPU fits.
+# Below 13 GB VRAM (model card) the model does not fit without offload; every listed GPU fits, but T4 (Turing) has no
+# bf16 - do not pick it for this bf16 model.
 
 VOLUME = "moni-pod-klein4b-cache"
 CACHE = "/cache"  # Volume mount point in the container

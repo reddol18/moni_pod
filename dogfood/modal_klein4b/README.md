@@ -37,7 +37,9 @@ identical generation settings, so the seconds per image, model load and download
   huggingface-hub 2.6.0, hf-xet 1.8.2 - the versions in #10's `setup_freeze.txt`. Other dependencies are resolved
   at build time; compare `versions` in `result.json` with that file.
 - GPU `L40S` by default (to compare with #10-B on a RunPod L40S); `--gpu` takes any `gpu=` value in moni-pod's Modal
-  table: `A10`, `L4`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`, `H200`, `B200`.
+  table: `A10`, `L4`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`, `H200`, `B200`, and since 2026-12-23 `B300`,
+  `RTX-PRO-6000`, `T4` - but do not pick those three here: T4 has no bf16, and B300 (CUDA 13.1+) / RTX PRO 6000
+  are not covered by this image's cu126 torch build (not tested).
 - `timeout=1200` s per call (hard cap: 20 min, L40S <= $0.67 GPU only), `scaledown_window=2` s (Modal's minimum),
   `max_containers=1`.
 

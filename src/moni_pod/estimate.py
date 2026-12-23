@@ -326,7 +326,9 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
         notes.append(f"MODAL rows: static prices ({A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}, A), GPU only "
                      "(Modal also bills CPU and memory per second), billed per second for cold start + N results + "
                      f"scaledown_window {A.MODAL_SCALEDOWN_SEC.value:g} s (A); copying results off is not counted "
-                     "(returned outside the GPU-billed container); no stock data; "
+                     "(returned outside the GPU-billed container); a model cache on a Modal Volume is free up to "
+                     f"{A.MODAL_VOLUME_FREE_GIB // 1024} TiB/month (then ${A.MODAL_VOLUME_USD_PER_GIB_MONTH.value:g}"
+                     "/GiB-month); no stock data; "
                      "not startable from moni-pod yet (stage 2+, ADR-0012).")
         notes.append(A.MODAL_CREDIT_NOTE)
 

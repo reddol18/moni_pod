@@ -166,7 +166,7 @@ class Bf16Support:
 # (regex on the lower-cased GPU id, status, architecture, source). First match wins: the newer architectures come
 # first so that e.g. "RTX 2000 Ada Generation" is Ada, not Turing (RTX 20x0).
 _BF16_RULES: list[tuple[str, str, str, str]] = [
-    (r"blackwell|rtx 50\d0|\bb200\b|\bb300\b|gb200|gb300", "yes", "Blackwell", f"compute capability 10.x/12.x; {_CUDA_CC}"),
+    (r"blackwell|rtx pro \d{4}|rtx 50\d0|\bb200\b|\bb300\b|gb200|gb300", "yes", "Blackwell", f"compute capability 10.x/12.x; {_CUDA_CC}"),
     (r"\bh100\b|\bh200\b|gh200", "yes", "Hopper", f"compute capability 9.0; {_CUDA_CC}"),
     (r"ada generation|rtx \d{4} ada|rtx 40\d0|\bl4\b|\bl40s?\b", "yes", "Ada", f"compute capability 8.9; {_CUDA_CC}"),
     (r"rtx 30\d0|rtx a\d{4}|\ba10g?\b|\ba16\b|\ba30\b|\ba40\b|\ba100\b", "yes", "Ampere",
@@ -194,7 +194,7 @@ def bf16_support(gpu: str) -> Bf16Support:
 MODAL_PRICING_URL = "https://modal.com/pricing"
 MODAL_GPU_URL = "https://modal.com/docs/guide/gpu"
 MODAL_COLD_START_URL = "https://modal.com/docs/guide/cold-start"
-MODAL_CHECKED = "2026-12-09"
+MODAL_CHECKED = "2026-12-23"
 _MP = f"{MODAL_PRICING_URL}, checked {MODAL_CHECKED}"
 
 
@@ -228,7 +228,20 @@ MODAL_GPUS: list[ModalGpu] = [
     ModalGpu("H200", "H200", assumed(0.001386, _MP),
              assumed(141, f"'a capacity of 141 GB' ({MODAL_GPU_URL})"), "NVIDIA H200"),
     ModalGpu("B200", "B200", assumed(0.002081, _MP), None, None),  # no VRAM or TFLOPS source in this table
+    # Added 2026-12-23 (B300 needs CUDA 13.1+ per MODAL_GPU_URL). T4 is Turing: no bf16, excluded for bf16 workloads.
+    ModalGpu("B300", "B300", assumed(0.002497, _MP),
+             assumed(288, f"'up to 8 GPUs (up to 2,304 GB GPU RAM)' / 8 ({MODAL_GPU_URL})"), "NVIDIA B300 SXM6 AC"),
+    ModalGpu("RTX PRO 6000", "RTX-PRO-6000", assumed(0.000942, _MP),
+             assumed(96, "RTX PRO 6000 Blackwell Server Edition 96 GB "
+                         "(https://www.nvidia.com/en-us/data-center/rtx-pro-6000-blackwell-server-edition/)"),
+             None),  # no dense BF16 figure in GPU_TFLOPS
+    ModalGpu("T4", "T4", assumed(0.000150, _MP),
+             assumed(16, "https://www.nvidia.com/en-us/data-center/tesla-t4/"), None),
 ]
+# Modal Volumes: $0.09/GiB-month, the first 1 TiB/month free (MODAL_PRICING_URL, checked 2026-12-23) - a model cache
+# on a Volume costs nothing at moni-pod's sizes, unlike a RunPod network volume.
+MODAL_VOLUME_FREE_GIB = 1024
+MODAL_VOLUME_USD_PER_GIB_MONTH = assumed(0.09, f"Volumes, above {MODAL_VOLUME_FREE_GIB} GiB/month free ({_MP})")
 MODAL_STARTER_CREDIT_USD = assumed(30, f"Starter plan '$30 / month free credits' ({_MP})")
 MODAL_SCALEDOWN_SEC = assumed(60, f"scaledown_window default 60 s ({MODAL_COLD_START_URL})")
 # Issue 13, seen on a real Modal account (2026-12-23), not on modal.com/pricing: the $30 credit needs a payment

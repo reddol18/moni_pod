@@ -170,15 +170,28 @@ def test_cheapest_note_fires_when_bases_really_differ():
 
 def test_modal_table_is_sourced_and_hand_values():
     gpus = {g.name: g for g in A.MODAL_GPUS}
-    assert set(gpus) == {"A10", "L4", "L40S", "A100 40GB", "A100 80GB", "H100", "H200", "B200"}
+    assert set(gpus) == {"A10", "L4", "L40S", "A100 40GB", "A100 80GB", "H100", "H200", "B200",
+                         "B300", "RTX PRO 6000", "T4"}
     assert gpus["A100 80GB"].usd_per_sec.value == 0.000747 and gpus["H100"].usd_per_sec.value == 0.001192
     assert gpus["A100 80GB"].usd_per_hr == pytest.approx(2.6892)
+    # modal.com/pricing 2026-12-23, per hour
+    hourly = {"B300": 8.99, "B200": 7.49, "H200": 4.99, "H100": 4.29, "RTX PRO 6000": 3.39, "A100 80GB": 2.69,
+              "A100 40GB": 2.19, "L40S": 1.99, "A10": 0.99, "L4": 0.74, "T4": 0.54}
+    for name, usd_hr in hourly.items():
+        assert gpus[name].usd_per_hr == pytest.approx(usd_hr, abs=0.005), name
     for g in gpus.values():
         assert g.usd_per_sec.tag == "assumed" and "https://modal.com/pricing" in g.usd_per_sec.source
-        assert "2026-12-09" in g.usd_per_sec.source
+        assert "2026-12-23" in g.usd_per_sec.source
         assert g.vram_gb is None or "http" in g.vram_gb.source
         assert g.speed_ref is None or g.speed_ref in A.GPU_TFLOPS  # no invented speed figure
     assert gpus["A10"].speed_ref is None and gpus["B200"].speed_ref is None and gpus["B200"].vram_gb is None
+    assert {n: gpus[n].gpu_arg for n in ("B300", "RTX PRO 6000", "T4")} == {
+        "B300": "B300", "RTX PRO 6000": "RTX-PRO-6000", "T4": "T4"}  # modal.com/docs/guide/gpu
+    assert [gpus[n].vram_gb.value for n in ("B300", "RTX PRO 6000", "T4")] == [288, 96, 16]
+    assert gpus["B300"].speed_ref == "NVIDIA B300 SXM6 AC"
+    assert A.bf16_support("T4").status == "no" and A.bf16_support("RTX PRO 6000").arch == "Blackwell"
+    assert A.bf16_support("B300").arch == "Blackwell"
+    assert A.MODAL_VOLUME_FREE_GIB == 1024 and A.MODAL_VOLUME_USD_PER_GIB_MONTH.value == 0.09
     assert A.MODAL_STARTER_CREDIT_USD.value == 30 and A.MODAL_SCALEDOWN_SEC.value == 60
 
 
@@ -222,12 +235,13 @@ def test_list_backend_modal_needs_no_key(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_client", no_key)
     assert cli.main(["list", "--backend", "modal"]) == 0
     out = capsys.readouterr().out
-    assert "STATIC price table" in out and "https://modal.com/pricing" in out and "2026-12-09" in out
+    assert "STATIC price table" in out and "https://modal.com/pricing" in out and "2026-12-23" in out
+    assert "RTX PRO 6000" in out and "B300" in out and "T4" in out
     assert "A100 80GB" in out and "2.69" in out and "11.2h" in out  # $30 / $2.6892/h
     assert "session budget ($2.00)" in out
     assert cli.main(["list", "--backend", "modal", "--min-vram", "80", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert {g["name"] for g in data["gpus"]} == {"A100 80GB", "H100", "H200"} and data["static"] is True
+    assert {g["name"] for g in data["gpus"]} == {"A100 80GB", "H100", "H200", "B300", "RTX PRO 6000"} and data["static"] is True
     assert cli.main(["estimate", "--workload", "video-wan21-i2v-14b-720p", "--backend", "modal", "--count", "3",
                      "--budget", "10"]) == 0
     assert "Modal A100 80GB" in capsys.readouterr().out
@@ -649,3 +663,15 @@ def test_modal_rows_use_bf16_table(monkeypatch):
     e = build(w=w, backend="modal")
     m = row(e, "Modal T4")
     assert "no bf16 (Turing)" in m.reasons and e.recommended is None
+
+
+def test_real_modal_table_excludes_t4_for_bf16_and_keeps_blackwell():
+    w = A.workload_from_dict({"id": "img-m", "min_vram_gb": 13, "model_gb": 10, "startup_sec": 60,
+                              "sec_per_result": {L4: 10}}, "test")
+    e = build(w=w, backend="modal")
+    t4, pro, b300 = row(e, "Modal T4"), row(e, "Modal RTX PRO 6000"), row(e, "Modal B300")
+    assert t4.fits and "no bf16 (Turing)" in t4.reasons and not t4.eligible
+    assert pro.bf16 == "yes" and "no data" in pro.reasons  # no TFLOPS figure to scale from
+    assert b300.bf16 == "yes" and b300.sec_per_result is not None and b300.fits
+    assert e.recommended is not None and e.recommended.gpu != "Modal T4"
+    assert any("1 TiB/month" in n for n in e.notes)  # Volume pricing note

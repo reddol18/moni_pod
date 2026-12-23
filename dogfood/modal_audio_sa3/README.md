@@ -85,7 +85,8 @@ modal run dogfood/modal_audio_sa3/modal_app.py --require-cached --sets sfx,music
 modal run dogfood/modal_audio_sa3/modal_app.py --require-cached --gpu L40S
 ```
 
-Options: `--gpu` (`A10` default, or `L4`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`, `H200`, `B200`),
+Options: `--gpu` (`A10` default, or `L4`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`, `H200`, `B200`; the table also
+has `B300`, `RTX-PRO-6000`, `T4` since 2026-12-23, untested with this image),
 `--sets sfx,music[,a2a]`, `--smoke` (first item of each set only, same durations), `--require-cached`,
 `--save-audio` (also returns the WAVs and writes them to `out/<run>/wav/`, gitignored; off by default - about 20 MiB
 per 120 s track), `--out <dir>`.

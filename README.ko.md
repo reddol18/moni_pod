@@ -140,7 +140,10 @@ Claude 프로젝트 폴더.
 - Modal에서 잰 시간(GPU 이름을 estimate의 Modal 행처럼, 예: `Modal L40S`)은 Modal 행에만 씁니다: 그 Modal GPU에서 잰
   결과당 초, Modal에서 잰 다운로드·시작 시간. RunPod 행은 이를 쓰지 않습니다.
 - `dogfood/modal_klein4b/`: dogfood #10의 FLUX.2 [klein] 4B 실행을 같은 설정으로 Modal에서 반복하고 `timing import`
-  파일을 만드는 벤치마크. 아직 실행하지 않았고, 실행마다 사용자 승인이 필요합니다.
+  파일을 만드는 벤치마크. 실행마다 사용자 승인이 필요합니다. *2026-12-23 실행: Modal L40S에서 웜 상태 이미지당
+  1.30초(RunPod 1.31초). 결과와 2-3단계 결정은 ADR-0012에 있습니다.*
+- Modal 가격표를 2026-12-23에 다시 확인: B300, RTX PRO 6000, T4 추가(T4는 bf16 작업에서 제외). Modal 안내에 Volume이
+  월 1 TiB까지 무료라는 점을 추가.
 - 도그푸드 가이드: "Modal first-time setup"(토큰은 사용자가, 결제 수단, 사용 한도 $30, Hugging Face 시크릿).
 
 **0.2.3** (2026-12-14) — [이슈 19](https://github.com/reddol18/moni_pod/issues/19) 수정:

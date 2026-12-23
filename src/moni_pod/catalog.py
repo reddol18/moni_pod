@@ -135,11 +135,11 @@ def render_modal_list(min_vram: int = 0, session_budget: float | None = None, cr
     credit = A.MODAL_STARTER_CREDIT_USD.value if credit is None else credit
     lines = [f"Modal GPUs - STATIC price table (assumed, {A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}). "
              "No stock, nothing read from Modal.",
-             f"{'GPU':12s} {'gpu=':10s} {'VRAM':>5s} {'$/s':>9s} {'$/h':>6s}  {'h on $' + format(credit, 'g'):>8s}"]
+             f"{'GPU':12s} {'gpu=':12s} {'VRAM':>5s} {'$/s':>9s} {'$/h':>6s}  {'h on $' + format(credit, 'g'):>8s}"]
     rows = modal_rows(min_vram, credit)
     for r in rows:
         vram = f"{r['vram_gb']:>4g}G" if r["vram_gb"] is not None else "    ?"
-        lines.append(f"{r['name']:12s} {r['gpu_arg']:10s} {vram} {r['usd_per_sec']:>9.6f} {r['usd_per_hr']:>6.2f}  "
+        lines.append(f"{r['name']:12s} {r['gpu_arg']:12s} {vram} {r['usd_per_sec']:>9.6f} {r['usd_per_hr']:>6.2f}  "
                      f"{r['starter_credit_hours']:>7.1f}h")
     if not rows:
         lines.append("(no Modal GPU matches)")
@@ -152,6 +152,8 @@ def render_modal_list(min_vram: int = 0, session_budget: float | None = None, cr
               A.MODAL_CREDIT_NOTE,
               "GPU only: Modal also bills CPU and memory per second. Billing is per second, no idle cost after "
               f"scaledown_window (default {A.MODAL_SCALEDOWN_SEC.value:g} s, {A.MODAL_COLD_START_URL}).",
+              f"Volumes (model cache): free up to {A.MODAL_VOLUME_FREE_GIB // 1024} TiB/month, then "
+              f"${A.MODAL_VOLUME_USD_PER_GIB_MONTH.value:g}/GiB-month ({A.MODAL_PRICING_URL}).",
               "Not startable from moni-pod yet (ADR-0012 stage 2+). Agent-run `modal run/deploy/serve/shell` always "
               "asks you first."]
     if session_budget is not None:

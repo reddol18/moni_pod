@@ -144,7 +144,10 @@ These are the known gaps. Each one was found during development and is written u
 - Timings measured on Modal (GPU named like estimate's Modal rows, e.g. `Modal L40S`) are used by Modal rows only:
   seconds per result on that Modal GPU, and download/startup measured on Modal. RunPod rows ignore them.
 - `dogfood/modal_klein4b/`: a Modal benchmark that repeats the dogfood #10 FLUX.2 [klein] 4B runs with identical
-  settings and writes a `timing import` file. Not run yet; each run needs the user's approval.
+  settings and writes a `timing import` file. Each run needs the user's approval. *Run on 2026-12-23: 1.30 s per
+  warm image on a Modal L40S vs 1.31 s on RunPod; results and the stage 2-3 decision in ADR-0012.*
+- Modal price table re-checked 2026-12-23: B300, RTX PRO 6000 and T4 added (T4 is excluded for bf16 workloads);
+  Modal notes mention that Volumes are free up to 1 TiB/month.
 - Dogfood guide: "Modal first-time setup" (token by the user, payment method, usage limit $30, Hugging Face secret).
 
 **0.2.3** (2026-12-14) — fixes [issue 19](https://github.com/reddol18/moni_pod/issues/19):

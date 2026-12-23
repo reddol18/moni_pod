@@ -1,7 +1,8 @@
 # ADR-0012 — Modal as a second GPU backend (planning)
 
 - Status: **accepted (user decisions 2026-12-09); stage 0-1 to implement next** — see "User decisions", which
-  override the proposal text below where they differ (notably Q4: `ask`, not deny)
+  override the proposal text below where they differ (notably Q4: `ask`, not deny). *2026-12-23: stage 0-1 built;
+  after dogfood #13 the user accepted a minimal stage 2 and no stage 3 — see "Decision on stages 2-3".*
 - Trigger: https://github.com/reddol18/moni_pod/issues/4 ("Proposal: support Modal as a GPU backend")
 - Related: https://github.com/reddol18/moni_pod/issues/7 (cost per result; per-second serverless vs warm-pod idle cost)
 - Sources (read 2026-12-09): https://modal.com/docs/guide/billing, https://modal.com/pricing,
@@ -77,7 +78,7 @@ Facts used in this ADR (verified on the source pages above):
 | # | Fact | Source |
 |---|---|---|
 | M1 | Billing is per second, "no minimum usage-time increments" | https://modal.com/docs/guide/billing |
-| M2 | GPU $/s: A10 0.000275 (~$0.99/h), L4 0.000206 (~$0.74/h), L40S 0.000553 (~$1.99/h), A100 40GB 0.000608 (~$2.19/h), A100 80GB 0.000747 (~$2.69/h), H100 SXM5 0.001192 (~$4.29/h), H200 0.001386, B200 0.002081 | https://modal.com/pricing |
+| M2 | GPU $/s: A10 0.000275 (~$0.99/h), L4 0.000206 (~$0.74/h), L40S 0.000553 (~$1.99/h), A100 40GB 0.000608 (~$2.19/h), A100 80GB 0.000747 (~$2.69/h), H100 SXM5 0.001192 (~$4.29/h), H200 0.001386, B200 0.002081. *2026-12-23: unchanged; B300, RTX PRO 6000, T4 added (see "Price table refresh").* | https://modal.com/pricing |
 | M3 | Plans: Starter "$30 / month free credits"; Team "$250 + compute", "$100 / month free credits". *2026-12-23: the $30 applies only with a payment method on file (M11 below).* | https://modal.com/pricing |
 | M4 | "Containers boot in about one second", but global-scope code / `@modal.enter` (e.g. model load) can take seconds to minutes | https://modal.com/docs/guide/cold-start |
 | M5 | `scaledown_window` "defaults to 60 seconds and can be set anywhere between two seconds and sixty minutes" | https://modal.com/docs/guide/cold-start |
@@ -297,7 +298,87 @@ for an account without a card. The setup order is in `docs/dogfood-guide.md` ("M
 Also in 0.2.4: timings measured on Modal are named by estimate's Modal row name (`Modal L40S`). Modal rows use
 seconds per result measured on that Modal GPU first, and download/startup measured on Modal when there are any;
 RunPod rows ignore Modal timings (a Modal container has no pip install in its startup). Benchmark:
-`dogfood/modal_klein4b/` (no run yet: needs the user's approval).
+`dogfood/modal_klein4b/` (no run yet: needs the user's approval). *Run on 2026-12-23 - results below.*
+
+### Price table refresh (2026-12-23)
+
+modal.com/pricing re-read on 2026-12-23 (GPU Tasks, per hour): B300 $8.99, B200 $7.49, H200 SXM $4.99, H100 SXM5
+$4.29, RTX PRO 6000 $3.39, A100 80GB $2.69, A100 40GB $2.19, L40S $1.99, A10 $0.99, L4 $0.74, T4 $0.54. Existing rows
+unchanged; `MODAL_CHECKED` = 2026-12-23. Added rows, `gpu=` strings from https://modal.com/docs/guide/gpu:
+
+| Name | `gpu=` | $/s | VRAM (source) | Speed ref | bf16 |
+|---|---|---|---|---|---|
+| B300 | `"B300"` (needs CUDA 13.1+) | 0.002497 | 288 GB = "up to 2,304 GB GPU RAM" / 8 (Modal GPU guide) | `NVIDIA B300 SXM6 AC` | Blackwell |
+| RTX PRO 6000 | `"RTX-PRO-6000"` | 0.000942 | 96 GB (NVIDIA RTX PRO 6000 Blackwell Server Edition page; Modal states none) | none (no dense BF16 figure in `GPU_TFLOPS`) → "no data" | Blackwell (new rule `rtx pro \d{4}`) |
+| T4 | `"T4"` | 0.000150 | 16 GB (NVIDIA T4 page; Modal states none) | none | **no (Turing)** → excluded for bf16 workloads |
+
+Other prices on the page: CPU $0.0473/core/h (min 0.125 core), memory $0.0080/GiB/h (still left out: GPU-only
+rows); **Volumes $0.09/GiB/month with 1 TiB/month free** (answers the open "Volume storage pricing" item; now in
+the `list --backend modal` and `estimate` Modal notes); egress $0.04/GiB (the plan includes some).
+
+## Dogfood #13 results (2026-12-23)
+
+Numbers only (dummy prompts; no prompts or outputs recorded). Issue: https://github.com/reddol18/moni_pod/issues/13
+
+**Image** — FLUX.2 klein 4B + pixel-art LoRA, 1024 px, 4 steps, 37 images, `dogfood/modal_klein4b/`:
+
+| | Modal L40S | RunPod |
+|---|---|---|
+| Warm, per image | 1.30 s (run 1) / 1.325 s (run 2) | L40S (#10-B) 1.31 s |
+| First image | 2.06–2.08 s | — |
+| Model download | 15.98 GB in 26.8 s | prefetch 62.6 s; plain 23.74 GB in 32.7 s (A40) |
+| Startup | model load 23.1 s from a Volume | 7 s load + 58 s dependency install |
+| Call to function entry | ~7 s | — |
+| Run 2 local round trip | 98.6 s incl. 37 PNGs returned | — |
+| Billed | run 1 (cold, image build + download) $0.0627; run 2 (warm, PNGs returned) $0.0550 | #10-B whole session $0.1499; #10-A (A40) $0.1599 |
+
+**Audio** — Stable Audio 3.0 (pinned commit 4007b6f), `dogfood/modal_audio_sa3/`. Modal A10 vs RunPod A40 (#9):
+Modal has no A40; A10 is the same GA102 family with fewer SMs.
+
+| | Modal A10 | RunPod A40 (#9) |
+|---|---|---|
+| sfx, small model, 2–3 s, warm | 0.40 s | 0.33–0.41 s |
+| music, medium model, 120 s, warm | 2.17–2.18 s | 1.71 s (Modal ~25 % slower) |
+| audio-to-audio, 120 s | 3.13 s | 2.50–2.54 s |
+| Model load | from Volume: small 8.5–8.7 s, medium 19.3–19.4 s (+ import ~5.4 s) | small 16.6–39.8 s, medium 30–75 s |
+| Downloads | small 3.49 GB in 13.6 s, medium 10.44 GB in 41.6 s | — |
+| Peak VRAM | small 2.28 GB, medium 9.35 GB | — |
+| Billed | run 1 (cold) $0.0667; run 2 (warm + a2a + 23 WAVs returned) $0.0376 (may still grow) | #9 whole session (45 results) $0.6893 |
+
+**Total Modal spend on 2026-12-23: ~$0.222** of the $30 credit.
+
+Friction found:
+
+1. Returning torch-typed values from the function broke deserialization on the local side. Fixed: the benches
+   return plain JSON, also print one `MONI_RESULT_JSON` log line, and a `recover` step reads it from the logs.
+2. Modal clients ≥ 1.7 and Image builder 2026.10 reject Python 3.10 images. The SA3 bench moved to Python 3.11 with
+   the cp311 build of the same flash-attn 2.6.3 wheel.
+3. The default name of Modal's Hugging Face secret template is `huggingface-secret`.
+4. Without a card the credit is $1 (M11 above).
+5. Containers stop by themselves (scaledown 2 s in the benches) and Volumes are free up to 1 TiB, so the
+   pod-specific guards — TTL watchdog, terminate prompts, disk cost while stopped — matter much less on Modal.
+
+Also seen: `modal billing report --json` returned per-app cost on this account, a few minutes after each run (M8 says
+the report is Team/Enterprise only; it worked here — re-check if the plan changes).
+
+## Decision on stages 2-3 (accepted by the user, 2026-12-23)
+
+Replaces the phase 2-3 rows of the Question 3 table.
+
+- **Build a minimal stage 2** (not implemented yet; separate task):
+  - moni-pod records Modal runs in the ledger and counts them against the shared session budget, with the spend
+    read from `modal billing report --json` (per-app cost, ~minutes of delay; read-only, already allowed by the lock).
+  - The `ask` prompt on every agent-run `modal run` (decision 6) stays as is.
+  - `estimate` recommends Modal for short or occasional jobs, where pod overhead (dependency install, download,
+    idle) dominates, and RunPod for long batches, where its lower hourly price wins (#13: same warm speed on L40S,
+    ~25 % slower on A10 vs A40, Modal $/h higher).
+- **Do not build stage 3** (gated `start/stop --backend modal`, Sandbox with TTL). Reasons: Modal has no long-lived
+  pod to forget — containers scale down by themselves after `scaledown_window`, nothing bills while stopped, and
+  the model cache on a Volume is free up to 1 TiB — so the start/stop gate, TTL watchdog and terminate prompts
+  that protect RunPod spend have little to protect here; the per-run `ask` plus the workspace usage limit (M12,
+  lowered to $30) already cover the spending path.
+- Alternatives considered: full stage 3 (more code and a second gate for little saved money); no stage 2 (Modal
+  spend stays invisible to the session budget and `status`).
 
 ## Open items (user decisions and checks)
 
@@ -319,7 +400,8 @@ Tests to add with stage 1 (no Modal account, no spend):
 
 Checks before the matching phase (no spend):
 - What Modal does when a workspace budget is reached (stop running apps? block new ones?).
-- Price API existence; CPU/memory per-second prices; Volume storage pricing.
+- Price API existence. *(CPU/memory prices and Volume storage pricing: answered 2026-12-23, see "Price table
+  refresh".)*
 - `modal shell` billing (M10); whether `modal launch` exists; Modal token file location; any Modal MCP server.
 - `min_containers` / keep-warm parameter name and how it bills.
-- Delay before a run appears in the billing report (Team).
+- Delay before a run appears in the billing report (Team). *(2026-12-23: a few minutes on this account.)*
