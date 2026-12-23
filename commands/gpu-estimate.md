@@ -6,6 +6,10 @@ argument-hint: "[workload] [count] [max wait s] [budget] [interactive|batch]"
 
 Read-only GPU estimate for a generation workload. Request: $ARGUMENTS
 
+When there is a usage plan (what, how many, how often, deadline) and the question is RunPod or Modal, run
+`moni-pod advise` instead (Skill `moni-pod:gpu-advise`) and propose its result to the user before starting anything;
+starting still needs the user's approval via `/moni-pod:gpu-start` or `/moni-pod:modal-run`.
+
 Run `uv run --quiet --project "${CLAUDE_PLUGIN_ROOT}" moni-pod estimate` with, as the request asks:
 - no `--workload` first if you do not know the workload id: it lists them (image `image-flux-dev-1024`,
   `image-flux2-klein-4b-1024`, video

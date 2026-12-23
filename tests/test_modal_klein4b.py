@@ -236,7 +236,9 @@ def test_estimate_uses_modal_timings_for_modal_rows():
     assert "Modal L40S" in m.sec_per_result.source
     dl_m = 15.98 / (15.98 / 160)  # measured Modal throughput
     assert m.total_sec.value == pytest.approx(dl_m + 42.5 + 37 * 1.25)
-    assert m.total_sec.tag == "assumed"  # the workload's 15.98 GB size is a listed figure, so download stays "A"
+    # Issue 21 B: a Modal download of this very model at the same size is a measurement of its download time (M);
+    # before 0.3.2 the listed 15.98 GB size kept it "A".
+    assert m.total_sec.tag == "measured"
     rp = next(r for r in e.rows if r.gpu == L40S)
     assert rp.sec_per_result is None  # a Modal run never stands in for a RunPod L40S
     assert e.startup_sec.value == 300  # RunPod's cold start ignores the Modal startup

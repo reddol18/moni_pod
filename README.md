@@ -15,6 +15,7 @@ or start a pod is locked; and each pod stops itself when the agreed time runs ou
 ```
 /moni-pod:gpu-list 24           # which 24 GB+ GPUs are in stock, $/h, hours your balance covers
 /moni-pod:gpu-estimate image-flux-dev-1024 10   # which in-stock GPU is cheapest per result, and how long you wait
+/moni-pod:gpu-advise image-flux2-klein-4b-1024 37   # RunPod or Modal for this plan, and the count where that flips
 /moni-pod:gpu-start 4090 2h     # quote -> you confirm -> pod starts with a 2 h auto-stop
 /moni-pod:gpu-status            # running/stopped pods, TTL left, cost so far, disk still billing, SSH address
 /moni-pod:gpu-extend pod-1 1h   # push back the auto-stop, extra cost confirmed first
@@ -119,6 +120,7 @@ your own terminal. moni-pod checks only that `~/.modal.toml` exists; it never re
 | What | RunPod | Modal |
 |---|---|---|
 | Prices and cost per result | `/moni-pod:gpu-list`, `/moni-pod:gpu-estimate` (live) | `--backend modal\|all` (static, dated table) |
+| Which one for this plan | `/moni-pod:gpu-advise` (`moni-pod advise`, read-only) | same command |
 | Start with your approval | `/moni-pod:gpu-start` (quote, single-use token) | `/moni-pod:modal-run` (summary, single-use token tied to that exact run) |
 | Session budget | shared: RunPod pods + Modal runs | shared |
 | Ledger and `/moni-pod:gpu-status` | pods | Modal runs (app id, GPU, time, estimate, billed $) |
@@ -146,6 +148,20 @@ read, the summary says so and uses Modal's default (60 s scaledown). `moni-pod e
 `--input <path>` (repeatable): its sha256 goes into the approval, so editing it after the summary voids the approval.
 The summary lists those files by name and size only, never their contents, and warns when a script argument looks
 like a local file that was not passed with `--input`.
+
+**Which backend?** `moni-pod advise --workload <id> --count N [--runs-per-month M] [--deadline-min T] [--script
+app.py] [--model-cached runpod|modal|both|none] [--json]` (`/moni-pod:gpu-advise`, read-only) recommends a backend and
+GPU for a usage plan. Per side it shows the parts of one run and their M/A tags - RunPod: pod start, model download
+(none with a network volume), dependency install + model load, N results, copying them off, and the idle time until
+the pod is stopped (billed, `--idle-min`, default 5 min); Modal: container start, model download (none when the model
+is already on a Modal Volume), model load, N results and the scaledown window (from `--script`) - then the total $ and
+wall time, the count N where the cheaper side flips (searched from 1 to 10,000), and up to four short reasons. With
+`--runs-per-month` it compares the month, storage included (network volume vs re-download; Modal Volumes are free up to
+1 TiB) and shows your Modal credit setting (moni-pod cannot read how much is left). `--deadline-min` drops options
+that take longer. Which backends are usable is checked by existence only: the RunPod key through moni-pod's own lookup
+(never shown), the `modal` CLI and `~/.modal.toml` or `MODAL_TOKEN_ID` (never read); with one usable the advice says
+it made no cross-backend comparison. The agent is told to propose the result before starting anything; starting still
+needs `/moni-pod:gpu-start` or `/moni-pod:modal-run`.
 
 ## Limits
 
@@ -176,6 +192,18 @@ These are the known gaps. Each one was found during development and is written u
 - Pods created before 0.1.1 keep the old timer form (script on the command line), which `pkill -f curl` can still kill.
 
 ## Changes
+
+**0.3.2** (2026-12-23) — `moni-pod advise`: RunPod or Modal from a usage plan
+([issue 21](https://github.com/reddol18/moni_pod/issues/21) part B):
+
+- New read-only `moni-pod advise` and `/moni-pod:gpu-advise` (see "Modal" above): recommended backend and GPU, $ and
+  wall time per side, break-even N, reasons, monthly cost with storage, deadline filter, `--model-cached`. When the
+  cheapest option rests on an assumed speed, it also shows the cheapest one with a measured speed.
+- Modal rows (also in `estimate` and `modal-run`) use the download time of the workload's own model measured on Modal
+  when there is one, instead of the throughput pooled over every model: FLUX.2 klein 4B 62 s (A) → 27 s (M, #13).
+- Check against billed runs (Modal L40S, klein 4B, the dogfood script, scaledown 2 s; GPU only): 8 images with the
+  model on the Volume $0.0236 vs billed $0.0287 (provisional); 37 images $0.0596 not cached / $0.0448 cached vs billed
+  $0.0627 (cold) / $0.0550 (warm).
 
 **0.3.1** (2026-12-23) — Modal estimate from the script's own settings, input files in the approval
 ([issue 22](https://github.com/reddol18/moni_pod/issues/22)):

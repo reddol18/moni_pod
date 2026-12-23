@@ -479,6 +479,33 @@ $0.0861 vs provisional billed $0.0287).
   values are redacted before the check).
 - Docs: `/reload-plugins` after a plugin update makes new slash commands appear (no restart).
 
+### Note (0.3.2, issue 21 B: the advisor)
+
+`moni-pod advise --workload --count [--runs-per-month] [--deadline-min] [--script] [--model-cached
+runpod|modal|both|none] [--idle-min] [--json]` and the model-invocable `/moni-pod:gpu-advise` (read-only, no token).
+- Usable backends by existence only: RunPod = `config.load_api_key()` finds a key (never printed); Modal = `modal` on
+  PATH or in uv's tool bin/tool folder, and `~/.modal.toml` exists or `MODAL_TOKEN_ID` is set (never opened; a test
+  asserts `open`/`Path.read_*` are not called on it). One usable → advice within it, "no cross-backend comparison".
+- Per side, the cheapest option among estimate's rows that fit (VRAM, precision, a seconds-per-result figure), priced
+  as one run: RunPod = estimate's row (download + startup + N × s/result + retrieval, unchanged) + pod start (7 s, A,
+  M2 report) as wall time + an idle tail until the pod is stopped (`--idle-min`, default 5 min, A placeholder) as
+  billed time; Modal = container start (7 s, A, #13 "call to function entry", counted as billed) + download + model
+  load + N × s/result, billed + one scaledown (`--script` via modal_script, else 60 s A). Image build on the first run
+  of a script and returning results are not counted (notes). `--model-cached` removes the download on that side
+  (default none, with a one-line hint that `modal` can change the result).
+- Break-even: N = 1..10,000 scanned with the same assumptions (deadline not applied); every flip is listed.
+- Monthly: RunPod min(re-download every run, network volume + cached runs); Modal first run downloads to a Volume,
+  later runs cached, storage $0 below 1 TiB; Modal credit = the `modal_monthly_credit_usd` setting, remaining credit
+  not readable.
+- When a side's cheapest option rests on an assumed (TFLOPS-scaled) speed, its cheapest option with a measured speed is
+  shown too: the scaled figures pick small GPUs (RTX A4000/A4500/3070) that were never measured for these workloads.
+- Gap fixed (found in #22): Modal rows now use downloads of the workload's own model measured on Modal; with the same
+  size (±2 %) the time is tagged M. klein 4B: 62 s (A, pooled 0.257 GB/s) → 26.8 s (M). Also changes `estimate` and
+  `modal-run` Modal rows; RunPod rows unchanged.
+- Check (read-only, timings on this PC, 2026-12-23; GPU only): Modal L40S with the dogfood script (scaledown 2 s) —
+  8 images cached $0.0236 vs billed $0.0287 (provisional); 37 not cached $0.0596 vs billed run 1 $0.0627, cached
+  $0.0448 vs run 2 $0.0550. RunPod L40S SECURE 37 images by the same formula ≈ $0.17 vs #10-B session $0.1499.
+
 ## Open items (user decisions and checks)
 
 User decisions: all six were decided on 2026-12-09 (see "User decisions" at the top). Still pending: Modal plan,

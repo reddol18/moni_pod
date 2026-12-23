@@ -252,7 +252,7 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     items = timings_mod.for_backend(all_items, "runpod")
     md_items = timings_mod.for_backend(all_items, "modal")
     dl, st = _cold_start(workload, items)
-    dl_m, st_m = _cold_start(workload, md_items)
+    dl_m, st_m = _cold_start(workload, md_items, same_model_on_modal=True)
     shown_st = st_m if backend == "modal" else st
     if shown_st is None or (backend == "all" and st_m is None):
         notes.append("startup (deps + model load) not known yet: cold-start times are lower bounds (>=); "
@@ -423,9 +423,25 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
                     retrieve_mb_per_sec=rspeed)
 
 
-def _cold_start(workload: A.Workload, items: list[timings_mod.Timing]) -> tuple[Figure, Figure | None]:
-    """(download seconds, startup seconds or None) for one workload from these timings or the assumptions."""
+SAME_SIZE_TOLERANCE = 0.02  # a download of the same model within 2 % of model_gb counts as a measurement of it
+
+
+def _cold_start(workload: A.Workload, items: list[timings_mod.Timing], same_model_on_modal: bool = False
+                ) -> tuple[Figure, Figure | None]:
+    """(download seconds, startup seconds or None) for one workload from these timings or the assumptions.
+    same_model_on_modal (Modal rows, issue 21 B): downloads of this workload's own model measured on Modal win over the
+    throughput pooled over every model (#13: klein 15.98 GB in 26.8 s on Modal, while the pooled median gave ~62 s);
+    when their size matches model_gb the time itself is a measurement (M)."""
     speed = A.download_speed(items)
+    if same_model_on_modal and workload.model and workload.model_gb is not None:
+        own = [t for t in items if t.phase == "download" and t.model == workload.model and t.gb
+               and timings_mod.is_modal(t.gpu)]
+        m = timings_mod.download_gb_per_sec(own)
+        if m:
+            src = f"median of {m[1]} Modal download(s) of {workload.model} in timings.json"
+            if all(abs(t.gb - workload.model_gb.value) <= SAME_SIZE_TOLERANCE * workload.model_gb.value for t in own):
+                return measured(workload.model_gb.value / m[0], src), A.startup(workload, items)
+            speed = measured(m[0], src)
     if workload.model_gb is not None:
         dl = Figure(workload.model_gb.value / speed.value,
                     "measured" if workload.model_gb.tag == speed.tag == "measured" else "assumed",

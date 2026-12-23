@@ -314,6 +314,44 @@ def cmd_estimate(args: argparse.Namespace, client=None) -> int:
     return 0
 
 
+def cmd_advise(args: argparse.Namespace, client=None, usable=None) -> int:
+    """Read-only (issue 21 B): RunPod or Modal for a usage plan. Usability by existence checks only."""
+    from . import advise, assumptions, catalog, estimate, timings
+    ws = assumptions.load_workloads()
+    if args.workload not in ws:
+        print(f"unknown workload {args.workload!r}\n" + estimate.render_workloads(ws))
+        return 2
+    u = usable or advise.detect()
+    sd_fig, timeout_sec = None, None
+    if args.script:
+        from . import modal_script
+        sfile = args.script.split("::", 1)[0]
+        if not os.path.isfile(sfile):
+            print(f"ADVISE FAILED: --script {sfile}: not a file")
+            return 2
+        conf = modal_script.read_settings(sfile)
+        sd_fig, timeout_sec = conf.scaledown.figure(), conf.timeout.value
+    offers, checked, rp_err = [], True, None
+    if u.runpod:
+        try:
+            offers, checked = catalog.gpu_offers(client or _client(), 1)
+        except (RunPodError, OSError) as e:
+            rp_err = f"could not read RunPod prices and stock: {e}"
+    st = settings.load()
+    try:
+        a = advise.build(ws[args.workload], count=args.count, usable=u, offers=offers, stock_checked=checked,
+                         items=timings.Timings().load(), runs_per_month=args.runs_per_month,
+                         deadline_min=args.deadline_min, model_cached=args.model_cached, modal_scaledown=sd_fig,
+                         modal_timeout_sec=timeout_sec, script=args.script, idle_min=args.idle_min,
+                         session_budget=st.session_budget_usd, modal_credit=st.modal_monthly_credit_usd,
+                         runpod_error=rp_err)
+    except estimate.EstimateError as err:
+        print(f"ADVISE FAILED: {err}")
+        return 2
+    print(json.dumps(a.to_dict(), indent=2) if args.json else advise.render(a))
+    return 0
+
+
 def _unknown_workloads(ids: set[str], strict: bool, verb: str) -> bool:
     """Warn (or with --strict refuse) when a timing names a workload id that `estimate` does not know: a typo would
     otherwise be stored under an id no estimate ever reads. Returns True when the caller must refuse."""
@@ -720,6 +758,20 @@ def build_parser() -> argparse.ArgumentParser:
                                      "the cap per call (text scan; the file is never imported)")
     es.add_argument("--json", action="store_true")
     es.set_defaults(func=cmd_estimate)
+
+    ad = sub.add_parser("advise", help="RunPod or Modal for a usage plan: recommended backend + GPU, $ and wall time "
+                                       "on each side, break-even N (read-only)")
+    ad.add_argument("--workload", required=True, help="workload id (see `moni-pod estimate`)")
+    ad.add_argument("--count", type=int, default=1, help="results per run")
+    ad.add_argument("--runs-per-month", type=float, help="also compare the monthly cost, storage included")
+    ad.add_argument("--deadline-min", type=float, help="drop options whose wall time for one run exceeds this")
+    ad.add_argument("--script", help="Modal app file: its scaledown_window and timeout (text scan, never imported)")
+    ad.add_argument("--model-cached", choices=["none", "runpod", "modal", "both"], default="none",
+                    help="model already stored: runpod = network volume, modal = Modal Volume (default none)")
+    ad.add_argument("--idle-min", type=float, help="RunPod: minutes the pod stays up after the work until it is "
+                                                  "stopped (default 5, assumed)")
+    ad.add_argument("--json", action="store_true")
+    ad.set_defaults(func=cmd_advise)
 
     tm = sub.add_parser("timing", help="record or list measured timings used by estimate (numbers only)")
     tsub = tm.add_subparsers(dest="timing_cmd", required=True)

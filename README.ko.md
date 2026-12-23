@@ -15,6 +15,7 @@ Pod의 시작과 종료는 사용자가 명령으로 직접 하고, 에이전트
 ```
 /moni-pod:gpu-list 24           # 24 GB 이상 GPU 재고, 시간당 요금, 잔액으로 쓸 수 있는 시간
 /moni-pod:gpu-estimate image-flux-dev-1024 10   # 재고 있는 GPU 중 결과물 1개당 가장 싼 것과 대기 시간
+/moni-pod:gpu-advise image-flux2-klein-4b-1024 37   # 이 계획엔 RunPod과 Modal 중 어디가 나은지, 몇 개부터 바뀌는지
 /moni-pod:gpu-start 4090 2h     # 견적 -> 사용자 확인 -> 2시간 뒤 자동 정지하는 Pod 시작
 /moni-pod:gpu-status            # 켜진/정지된 Pod, 남은 시간, 누적 요금, 정지 후에도 나가는 디스크 요금, SSH 주소
 /moni-pod:gpu-extend pod-1 1h   # 자동 정지 시각 연장 (추가 비용 먼저 확인)
@@ -116,6 +117,7 @@ moni-pod는 [Modal](https://modal.com) 실행(초 단위 과금 서버리스 GPU
 | 항목 | RunPod | Modal |
 |---|---|---|
 | 가격·결과물당 비용 | `/moni-pod:gpu-list`, `/moni-pod:gpu-estimate` (실시간) | `--backend modal\|all` (날짜 붙은 고정 표) |
+| 이 계획엔 어느 쪽 | `/moni-pod:gpu-advise` (`moni-pod advise`, 읽기 전용) | 같은 명령 |
 | 사용자 승인 후 시작 | `/moni-pod:gpu-start` (견적, 1회용 토큰) | `/moni-pod:modal-run` (요약, 그 실행 하나에만 묶이는 1회용 토큰) |
 | 세션 예산 | 공용: RunPod Pod + Modal 실행 | 공용 |
 | 장부와 `/moni-pod:gpu-status` | Pod | Modal 실행 (앱 id, GPU, 시간, 추정치, 청구액) |
@@ -141,6 +143,19 @@ $30로 낮춰 두세요.
 목록, 프롬프트 등)을 읽는다면 `--input <경로>`(여러 번 가능)로 넘기세요. 파일의 sha256이 승인에 들어가므로 요약 뒤에
 파일을 고치면 승인이 무효가 됩니다. 요약에는 이름과 크기만 나오고 내용은 나오지 않으며, `--input`으로 넘기지 않은
 로컬 파일처럼 보이는 스크립트 인자가 있으면 경고합니다.
+
+**어느 쪽을 쓸까?** `moni-pod advise --workload <id> --count N [--runs-per-month M] [--deadline-min T] [--script
+app.py] [--model-cached runpod|modal|both|none] [--json]`(`/moni-pod:gpu-advise`, 읽기 전용)이 사용 계획에 맞는
+백엔드와 GPU를 추천합니다. 양쪽마다 한 번 실행의 구성 요소를 M/A 태그와 함께 보여 줍니다. RunPod: Pod 시작, 모델
+다운로드(네트워크 볼륨이면 없음), 의존성 설치 + 모델 로드, 결과물 N개, 결과물 복사, Pod를 끌 때까지의 유휴 시간
+(과금됨, `--idle-min`, 기본 5분). Modal: 컨테이너 시작, 모델 다운로드(모델이 이미 Modal Volume에 있으면 없음), 모델
+로드, 결과물 N개, scaledown 시간(`--script`에서 읽음). 이어서 총비용과 걸리는 시간, 더 싼 쪽이 바뀌는 개수 N(1부터
+10,000까지 탐색), 짧은 이유 최대 4개를 보여 줍니다. `--runs-per-month`를 주면 저장 비용을 포함한 월 비용(네트워크
+볼륨 vs 매번 다운로드, Modal Volume은 1 TiB까지 무료)과 Modal 크레딧 설정값을 비교합니다(남은 크레딧은 moni-pod가 읽을
+수 없음). `--deadline-min`은 그보다 오래 걸리는 선택지를 뺍니다. 어떤 백엔드를 쓸 수 있는지는 존재 여부만 확인합니다.
+RunPod 키는 moni-pod 자체 조회로(값은 표시 안 함), Modal은 `modal` CLI와 `~/.modal.toml` 또는 `MODAL_TOKEN_ID`로
+(읽지 않음). 한쪽만 쓸 수 있으면 백엔드 간 비교를 하지 않았다고 밝힙니다. 에이전트는 무엇이든 시작하기 전에 이
+결과를 먼저 제안하도록 안내받으며, 시작에는 여전히 `/moni-pod:gpu-start`나 `/moni-pod:modal-run`이 필요합니다.
 
 ## 한계
 
@@ -170,6 +185,17 @@ $30로 낮춰 두세요.
 - 0.1.1 이전에 만든 Pod는 예전 타이머 방식(명령줄에 스크립트)을 그대로 쓰므로 `pkill -f curl`에 타이머가 죽을 수 있습니다.
 
 ## 변경 내역
+
+**0.3.2** (2026-12-23) — `moni-pod advise`: 사용 계획으로 RunPod과 Modal 중 추천
+([이슈 21](https://github.com/reddol18/moni_pod/issues/21) 파트 B):
+
+- 읽기 전용 `moni-pod advise`와 `/moni-pod:gpu-advise` 추가(위 "Modal" 참고): 추천 백엔드·GPU, 양쪽의 비용과
+  시간, 손익분기 N, 이유, 저장 비용을 포함한 월 비용, 마감 필터, `--model-cached`. 가장 싼 선택지가 가정한 속도에
+  기대면 측정한 속도가 있는 선택지 중 가장 싼 것도 함께 보여 줍니다.
+- Modal 행(`estimate`, `modal-run`도)은 모든 모델을 합친 처리량 대신, Modal에서 측정한 그 작업 모델의 다운로드
+  시간이 있으면 그것을 씁니다: FLUX.2 klein 4B 62초(A) → 27초(M, #13).
+- 실제 청구액과 비교(Modal L40S, klein 4B, dogfood 스크립트, scaledown 2초, GPU만): 모델이 Volume에 있는 8장
+  $0.0236 vs 청구 $0.0287(잠정), 37장 캐시 없음 $0.0596 / 캐시 $0.0448 vs 청구 $0.0627(콜드) / $0.0550(웜).
 
 **0.3.1** (2026-12-23) — 스크립트 자체 설정으로 Modal 추정, 입력 파일을 승인에 포함
 ([이슈 22](https://github.com/reddol18/moni_pod/issues/22)):
