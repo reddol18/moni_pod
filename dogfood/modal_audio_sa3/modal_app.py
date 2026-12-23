@@ -37,7 +37,7 @@ image = (
     .apt_install("git")  # stable-audio-3 is installed from a pinned git commit
     .uv_pip_install(*sb.TORCH_PINS, index_url=sb.TORCH_INDEX)  # torch/torchaudio 2.7.1 CUDA 12.6, as on the #9 pod
     .uv_pip_install(sb.SA3_PIN, *sb.PIP_PINS)  # the library + its uv.lock versions
-    .uv_pip_install(sb.FLASH_ATTN_PIN)  # prebuilt flash-attn 2.6.3 wheel (cu126, torch 2.7, cp310), as #9
+    .uv_pip_install(sb.FLASH_ATTN_PIN)  # prebuilt flash-attn 2.6.3 (cu126, torch 2.7): #9's wheel, cp311 build
     .env({"HF_XET_HIGH_PERFORMANCE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
     .add_local_file(_HERE / "sa3_bench.py", "/root/sa3_bench.py")
     .add_local_file(_KLEIN, "/root/klein_bench.py")
@@ -260,7 +260,8 @@ def bench(gpu_arg: str, sets: str, smoke: bool, save_audio: bool, require_cached
         "torchaudio": str(torchaudio.__version__),
         "stable_audio_3": str(metadata.version("stable-audio-3")), "stable_audio_3_commit": sb.SA3_SHA,
         "flash_attn": fa_version, "flash_attn_used_by_library": bool(flash),
-        "python": sys.version.split()[0],
+        "flash_attn_wheel": sb.FLASH_ATTN_WHEEL,
+        "python": sys.version.split()[0], "python_9": sb.PYTHON_9,  # Modal refuses 3.10 images (README)
         "versions": _versions(),
         "settings": {"sets": list(sb.parse_sets(sets)), "smoke": bool(smoke),
                      "generate_defaults": defaults, "model_half": sb.MODEL_HALF, "dtype": "fp16",

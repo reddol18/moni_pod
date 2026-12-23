@@ -49,10 +49,15 @@ T5_SUBFOLDER = "t5gemma-b-b-ul2"
 # (`git ls-remote https://github.com/Stability-AI/stable-audio-3 HEAD`, commit dated 2026-11-25).
 SA3_SHA = "4007b6f2987bcb760626c2b4ae3e3541753984e9"
 SA3_PIN = f"stable-audio-3 @ git+https://github.com/Stability-AI/stable-audio-3.git@{SA3_SHA}"
-PYTHON = "3.10"  # the repo's .python-version; #9 ran Python 3.10.20
-TORCH_PINS = ("torch==2.7.1+cu126", "torchaudio==2.7.1+cu126")  # pyproject pins 2.7.1 from the cu126 index
+# #9 ran Python 3.10.20 (the repo's .python-version; pyproject: requires-python >=3.10). Modal refuses 3.10 images:
+# the modal client >= 1.7 rejects Python 3.10, and the workspace Image builder 2026.10 supports 3.11+ only. 3.11 is the
+# lowest version both the library and Modal accept, so it is the closest to #9.
+PYTHON = "3.11"
+PYTHON_9 = "3.10.20"
+TORCH_PINS = ("torch==2.7.1+cu126", "torchaudio==2.7.1+cu126")  # pyproject pins 2.7.1 from the cu126 index (cp311 too)
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
-# Versions from the repo's uv.lock at SA3_SHA (what #9's `uv sync` installed), so pip does not pick newer ones.
+# Versions from the repo's uv.lock at SA3_SHA (what #9's `uv sync` installed on 3.10), so pip does not pick newer ones.
+# numpy: the lock has 2.2.6 for Python < 3.11 and 2.4.3 for >= 3.11; 2.2.6 (what #9 ran, cp311 wheels exist) is kept.
 PIP_PINS = (
     "transformers==5.8.0",
     "huggingface-hub==1.7.1",
@@ -66,10 +71,16 @@ PIP_PINS = (
     "tqdm==4.67.3",
     "packaging==26.0",
 )
-# Flash Attention 2: the medium model needs it (README: without it the output can be static). Same prebuilt wheel
-# as #9's run.sh and the stable-audio-3 README (flash-attn 2.6.3, CUDA 12.6, torch 2.7, cp310).
+# Flash Attention 2: the medium model needs it (README: without it the output can be static; the library falls back
+# to SDPA silently, so modal_app.py stops instead). #9's run.sh and the stable-audio-3 README use mjun0812's
+# prebuilt flash-attn 2.6.3 (CUDA 12.6, torch 2.7) for cp310; the same release v0.7.16 has the cp311 build of the same
+# version. Those wheels are built against the PyTorch-index torch, which since 2.7 uses CXX11_ABI=1 (manylinux_2_28),
+# the same torch 2.7.1+cu126 installed here. Dao-AILab's own releases have no 2.6.3 build for torch 2.7 (the first
+# torch 2.7 cp311 build is 2.7.4.post1, and it would need the cxx11abiTRUE variant).
+FLASH_ATTN_VERSION = "2.6.3"
 FLASH_ATTN_WHEEL = ("https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/"
-                    "flash_attn-2.6.3+cu126torch2.7-cp310-cp310-linux_x86_64.whl")
+                    "flash_attn-2.6.3+cu126torch2.7-cp311-cp311-linux_x86_64.whl")
+FLASH_ATTN_WHEEL_9 = "flash_attn-2.6.3+cu126torch2.7-cp310-cp310-linux_x86_64.whl"  # same release, #9's Python
 FLASH_ATTN_PIN = f"flash-attn @ {FLASH_ATTN_WHEEL}"
 
 # generate() defaults in stable-audio-3 0.1.0 (model.py at SA3_SHA). gen.py passed none of them; the container reads

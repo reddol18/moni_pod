@@ -44,6 +44,8 @@ def test_modal_app_compiles_and_keeps_the_lessons():
     assert "return sr, w" in src  # generate() takes (sample_rate, waveform), not torchaudio.load's order
     assert "max_containers=1" in src and "required_keys=[\"HF_TOKEN\"]" in src
     assert "mc.ModelConfig.resolve = _local" in src and "C.T5GemmaConditioner.__init__ = _init" in src
+    assert "python_version=sb.PYTHON" in src and "uv_pip_install(sb.FLASH_ATTN_PIN)" in src
+    assert '"flash_attn_wheel": sb.FLASH_ATTN_WHEEL' in src and '"python_9": sb.PYTHON_9' in src
 
 
 # ---- settings match the repo and dogfood #9 --------------------------------------------------------------
@@ -58,11 +60,17 @@ def test_models_and_include_match_workloads():
 def test_version_pins():
     assert re.fullmatch(r"[0-9a-f]{40}", sb.SA3_SHA) and sb.SA3_PIN.endswith("@" + sb.SA3_SHA)
     assert sb.SA3_PIN.startswith("stable-audio-3 @ git+https://github.com/Stability-AI/stable-audio-3")
-    assert sb.PYTHON == "3.10" and sb.TORCH_INDEX.endswith("/cu126")
+    # Modal (client >= 1.7, Image builder 2026.10) refuses 3.10 images; 3.11 is the lowest both sides accept
+    assert sb.PYTHON == "3.11" and sb.PYTHON_9 == "3.10.20" and sb.TORCH_INDEX.endswith("/cu126")
     assert sb.TORCH_PINS == ("torch==2.7.1+cu126", "torchaudio==2.7.1+cu126")
-    wheel = sb.FLASH_ATTN_WHEEL.rsplit("/", 1)[1]
-    assert wheel == "flash_attn-2.6.3+cu126torch2.7-cp310-cp310-linux_x86_64.whl"  # #9 run.sh, same python/torch
-    assert sb.FLASH_ATTN_PIN.startswith("flash-attn @ https://")
+    base, wheel = sb.FLASH_ATTN_WHEEL.rsplit("/", 1)
+    assert wheel == "flash_attn-2.6.3+cu126torch2.7-cp311-cp311-linux_x86_64.whl"  # #9's wheel, cp311 build
+    assert base.endswith("/flash-attention-prebuild-wheels/releases/download/v0.7.16")  # same release as #9
+    assert sb.FLASH_ATTN_WHEEL_9 == wheel.replace("cp311", "cp310")  # only the Python tag differs from #9
+    py_tag = "cp" + sb.PYTHON.replace(".", "")
+    assert f"-{py_tag}-{py_tag}-" in wheel and sb.FLASH_ATTN_VERSION == wheel.split("-")[1].split("+")[0]
+    assert sb.FLASH_ATTN_PIN.startswith("flash-attn @ https://") and sb.FLASH_ATTN_PIN.endswith(wheel)
+    assert "numpy==2.2.6" in sb.PIP_PINS  # #9's numpy, kept on 3.11
     assert "transformers==5.8.0" in sb.PIP_PINS and "huggingface-hub==1.7.1" in sb.PIP_PINS
     assert sb.GENERATE_DEFAULTS == {"steps": 8, "cfg_scale": 1.0, "duration_padding_sec": 6.0, "batch_size": 1}
     assert sb.MODEL_HALF is True

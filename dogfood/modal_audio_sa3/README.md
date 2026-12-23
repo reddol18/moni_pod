@@ -18,8 +18,9 @@ Modal allows (https://github.com/reddol18/moni_pod/issues/13). Built like [`../m
 | GPU | A40 (GA102, 48 GB) | **A10** by default (same GA102 Ampere family, sm_86, but fewer SMs, lower clocks, 24 GB): the closest Modal has, **not the same GPU**. Modal has no A40. `--gpu L40S` is the alternative (Ada, 48 GB). |
 | stable-audio-3 | git main, commit not recorded | pinned to `4007b6f2987bcb760626c2b4ae3e3541753984e9` (main on 2026-12-23, commit dated 2026-11-25; probably the same code #9 got) |
 | install | `uv sync` from the repo lock + flash-attn wheel; pip install time counted in startup | image built once: torch/torchaudio `2.7.1+cu126`, the library from git at the pinned commit, the main dependencies at the repo `uv.lock` versions (transformers 5.8.0, huggingface-hub 1.7.1, hf-xet 1.4.2, tokenizers 0.22.2, safetensors 0.7.0, numpy 2.2.6, einops 0.8.2, einops-exts 0.0.4, soundfile 0.13.1, tqdm 4.67.3, packaging 26.0); startup has **no install** |
-| flash-attn | 2.6.3 prebuilt wheel (cu126, torch 2.7, cp310) | the **same wheel URL**, always installed (the medium model needs it; the run stops if the library cannot import it) |
-| Python | 3.10.20 | 3.10 (Modal debian_slim) |
+| flash-attn | 2.6.3 prebuilt wheel `flash_attn-2.6.3+cu126torch2.7-cp310-cp310-linux_x86_64.whl` (mjun0812/flash-attention-prebuild-wheels v0.7.16) | the **same version from the same release, cp311 build**: `https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/flash_attn-2.6.3+cu126torch2.7-cp311-cp311-linux_x86_64.whl`, always installed (the medium model needs it; the run stops if the library cannot import it). `result.json` records the URL (`flash_attn_wheel`) and the imported version. |
+| Python | 3.10.20 | **3.11** (Modal debian_slim). Modal refuses 3.10 images: the modal client >= 1.7 rejects Python 3.10, and the workspace Image builder 2026.10 supports 3.11+ only. 3.11 is the lowest version both Modal and the library (`requires-python >=3.10`) accept. `result.json` records both (`python`, `python_9`). |
+| numpy | 2.2.6 (repo `uv.lock` for Python < 3.11) | 2.2.6 kept (the lock would pick 2.4.3 for Python >= 3.11; #9's version has cp311 wheels) |
 | model storage | pod disk | Modal Volume `moni-pod-sa3-cache` |
 | processes | one `gen.py` process per model | one container call; models loaded one after the other (the first freed before the second loads) |
 
@@ -131,10 +132,24 @@ If the local side fails after the run, rebuild the files from the `MONI_RESULT_J
 python dogfood/modal_audio_sa3/sa3_bench.py recover run.log dogfood/modal_audio_sa3/out/<run>
 ```
 
+### Why this flash-attn wheel (Python 3.11)
+
+- torch: `torch-2.7.1+cu126-cp311-cp311-manylinux_2_28_x86_64.whl` and the matching torchaudio are on
+  `https://download.pytorch.org/whl/cu126` (checked 2026-12-23), so torch stays exactly as in #9.
+- ABI: PyTorch 2.7 Linux wheels are built with `CXX11_ABI=1` on manylinux_2_28 (PyTorch 2.7.0 release notes). The
+  mjun0812 wheels carry no ABI flag in their name because they are built against the PyTorch-index torch itself; #9
+  ran the cp310 build from the same release with the same torch 2.7.1+cu126, so the cp311 build should load the same
+  way.
+- Dao-AILab's official releases have no flash-attn 2.6.3 build for torch 2.7; their first torch 2.7 cp311 build is
+  2.7.4.post1 (`flash_attn-2.7.4.post1+cu12torch2.7cxx11abiTRUE-cp311-cp311-linux_x86_64.whl` would be the one
+  matching the torch ABI, not `cxx11abiFALSE`). Kept as the fallback if the 2.6.3 cp311 wheel fails to import; that
+  would change the flash-attn version against #9.
+
 ## Not verified yet (no run made)
 
-- The image build (resolver accepting the installed `torch 2.7.1+cu126` for the library's `torch==2.7.1`, the
-  flash-attn wheel on Modal's debian_slim).
+- The image build on Python 3.11 (resolver accepting the installed `torch 2.7.1+cu126` for the library's
+  `torch==2.7.1`, the cp311 flash-attn wheel on Modal's debian_slim, numpy 2.2.6 with the other pins).
+- Python 3.11 instead of #9's 3.10 changing the timings (not expected for GPU-bound work, but not measured).
 - `torchaudio.load` having a backend in the image (soundfile fallback is in place).
 - Medium on the A10's 24 GB, and whether the flash-attn wheel covers sm_86 kernels the A10 needs (#9's A40 is also
   sm_86, so it should).
