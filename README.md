@@ -8,9 +8,12 @@
 
 **English** | [한국어](README.ko.md)
 
-A Claude Code plugin that keeps an AI agent from running up a RunPod GPU bill.
-You start and stop pods yourself with explicit commands; every other path an agent could use to create
+A Claude Code plugin that keeps an AI agent from running up a RunPod or Modal GPU bill.
+On RunPod you start and stop pods yourself with explicit commands; every other path an agent could use to create
 or start a pod is locked; and each pod stops itself when the agreed time runs out, even if your PC is off.
+On Modal, runs started through `/moni-pod:modal-run` need your approval and are recorded in the ledger and the
+session budget; the containers stop by themselves. When both are set up, `/moni-pod:gpu-advise` tells you which
+one is cheaper for your plan.
 
 ```
 /moni-pod:gpu-list 24           # which 24 GB+ GPUs are in stock, $/h, hours your balance covers

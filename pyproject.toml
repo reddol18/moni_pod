@@ -1,7 +1,7 @@
 [project]
 name = "moni-pod"
 version = "0.3.2"
-description = "Claude Code plugin that makes the user explicitly start and stop RunPod GPU pods, and locks every other path."
+description = "Claude Code plugin that makes the user explicitly start and stop RunPod GPU pods and locks every other path, runs Modal jobs through user-approved, recorded runs, and advises which of the two is cheaper."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

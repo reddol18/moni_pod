@@ -8,9 +8,11 @@
 
 [English](README.md) | **한국어**
 
-AI 에이전트가 RunPod GPU 요금을 쌓지 못하게 하는 Claude Code 플러그인입니다.
-Pod의 시작과 종료는 사용자가 명령으로 직접 하고, 에이전트가 Pod를 만들거나 켤 수 있는 다른 경로는 잠급니다.
+AI 에이전트가 RunPod이나 Modal GPU 요금을 쌓지 못하게 하는 Claude Code 플러그인입니다.
+RunPod에서는 Pod의 시작과 종료를 사용자가 명령으로 직접 하고, 에이전트가 Pod를 만들거나 켤 수 있는 다른 경로는 잠급니다.
 각 Pod는 합의한 시간이 지나면 PC가 꺼져 있어도 스스로 정지합니다.
+Modal에서는 `/moni-pod:modal-run`으로 시작하는 실행마다 사용자 승인이 필요하고, 장부와 세션 예산에 기록됩니다.
+컨테이너는 스스로 멈춥니다. 둘 다 설정돼 있으면 `/moni-pod:gpu-advise`가 계획에 맞는 더 싼 쪽을 알려 줍니다.
 
 ```
 /moni-pod:gpu-list 24           # 24 GB 이상 GPU 재고, 시간당 요금, 잔액으로 쓸 수 있는 시간

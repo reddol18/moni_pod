@@ -1,8 +1,8 @@
 {
   "name": "moni-pod",
   "version": "0.3.2",
-  "description": "Make the user explicitly start and stop RunPod GPU pods (estimate, TTL auto-stop, ledger) and lock every other create/start/terminate path.",
+  "description": "Make the user explicitly start and stop RunPod GPU pods (estimate, TTL auto-stop, ledger) and lock every other create/start/terminate path; run Modal jobs through user-approved runs recorded in the ledger and budget; advise which of the two is cheaper for a plan.",
   "author": { "name": "reddol18" },
   "license": "MIT",
-  "keywords": ["runpod", "gpu", "cost", "budget", "guard", "ttl"]
+  "keywords": ["runpod", "modal", "gpu", "cost", "budget", "guard", "ttl"]
 }
