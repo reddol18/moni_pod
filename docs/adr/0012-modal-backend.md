@@ -451,6 +451,34 @@ Built in 0.3.0:
   `billing_report()` itself against the live CLI (the parser was checked on the live JSON); that Ctrl+C in a Claude
   Code tool call reaches `modal run` the same way as in a terminal.
 
+### Note (0.3.1, issue 22)
+
+https://github.com/reddol18/moni_pod/issues/22, found in the first real gated run (8 images, Modal L40S, estimate
+$0.0861 vs provisional billed $0.0287).
+- **The script's own scaledown and timeout.** `modal_script.read_settings()` reads `scaledown_window=` (also the old
+  `container_idle_timeout=`) and `timeout=` from the keywords of `.function(...)`, `.cls(...)` and
+  `.with_options(...)` calls with `ast.parse` only — nothing is imported or executed. Accepted: number literals (and
+  `+ - *` of them), module-level constants of the same file, and constants of a sibling `.py` in the same folder
+  imported at module level (`import klein_bench as kb` → `kb.SCALEDOWN_SEC`; `from m import X`). Several functions →
+  the largest value. If the file does not parse, number literals by regex. Not set → Modal's defaults (60 s, 300 s);
+  set but unreadable → scaledown falls back to 60 s and the summary says so, the timeout cap is shown as unknown.
+  `modal-run` uses the scaledown as the estimate's tail; `estimate --backend modal|all --script <app.py>` (new
+  option) does the same for Modal rows. The summary's `Hard cap:` line is GPU $/s × timeout × GPU count, per function
+  call (a script with several calls or `.map()` can bill that per call, plus the tail); a warning is added when the
+  expected time exceeds the timeout. CPU and memory are still not estimated ("GPU only" note kept): the share needs
+  Modal's CPU/memory prices and the container's reservation, which moni-pod does not have verified.
+- **Check against reality** (read-only `--dry-run`, timings on this PC): klein 4B on L40S, `--count 8`: $0.0861
+  (155.8 s) → $0.0541 (97.8 s); billed $0.0287 provisional. `--count 37`: $0.1073 (194 s) → $0.0752 (136 s); #13
+  billed cold $0.0627, warm $0.0550. The remaining gap is mostly the assumed 62 s model download (A), which the real
+  runs skipped or shortened (model already on the Modal Volume; measured 26.8 s when it was not); CPU/memory are on the
+  other side of the scale. Not changed here.
+- **`--input <path>`** (repeatable) on `modal-run`: sorted [absolute path, sha256] of each file joins the approval
+  fingerprint, so a change after `--dry-run` is refused like an edited script. The bytes go into sha256 only; the
+  summary, the `--json` output and the ledger carry the name and size, never the contents. A script argument (or the
+  value of `key=value`) that is an existing local file not passed with `--input` gets a warning (secret-looking
+  values are redacted before the check).
+- Docs: `/reload-plugins` after a plugin update makes new slash commands appear (no restart).
+
 ## Open items (user decisions and checks)
 
 User decisions: all six were decided on 2026-12-09 (see "User decisions" at the top). Still pending: Modal plan,

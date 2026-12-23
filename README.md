@@ -83,7 +83,8 @@ Lookup order: the `RUNPOD_API_KEY` environment variable, then `.env` in the plug
 `~/.moni_pod/.env`, the working directory, and the Claude project folder.
 
 To update, run `claude plugin update moni-pod@moni-pod` in a terminal. A running session keeps
-the command definitions it loaded at start, so run `/reload-plugins` or start a new session afterwards.
+the command definitions it loaded at start, so run `/reload-plugins` afterwards (a restart is not needed). A slash
+command added by the update, such as `/moni-pod:modal-run` in 0.3.0, does not show up until you do.
 
 **Also on the RunPod side: keep Auto-Pay off.** With prepaid credit and Auto-Pay disabled, the most you can
 lose is your balance. When the balance hits $0, RunPod stops your pods (pods without a network volume are
@@ -137,6 +138,15 @@ value (at least 1 h after the run) or 24 h have passed. The summary warns when t
 (Modal's 300 s default applies) or a `scaledown_window` over 60 s. Set Modal's workspace usage limit to $30 so nothing
 is billed to your card.
 
+The estimate uses the script's own `scaledown_window` and shows its `timeout` as the hard cap per function call
+(GPU $/s × timeout × GPU count). Both are read from the script's text, never by importing it: a number, a constant in
+the same file, or a constant of a module next to it (`kb.SCALEDOWN_SEC` from `klein_bench.py`). When a value cannot be
+read, the summary says so and uses Modal's default (60 s scaledown). `moni-pod estimate --backend modal|all --script
+<app.py>` does the same for Modal rows. If the script reads local files (a jobs list, prompts), pass each with
+`--input <path>` (repeatable): its sha256 goes into the approval, so editing it after the summary voids the approval.
+The summary lists those files by name and size only, never their contents, and warns when a script argument looks
+like a local file that was not passed with `--input`.
+
 ## Limits
 
 These are the known gaps. Each one was found during development and is written up in [`docs/adr/`](docs/adr) and
@@ -166,6 +176,19 @@ These are the known gaps. Each one was found during development and is written u
 - Pods created before 0.1.1 keep the old timer form (script on the command line), which `pkill -f curl` can still kill.
 
 ## Changes
+
+**0.3.1** (2026-12-23) — Modal estimate from the script's own settings, input files in the approval
+([issue 22](https://github.com/reddol18/moni_pod/issues/22)):
+
+- `modal-run` and `estimate --backend modal|all --script <app.py>` read `scaledown_window=` and `timeout=` from the
+  script's text (number, same-file constant, or a sibling module's constant; never imported). The estimate uses that
+  scaledown instead of the 60 s default (or says it fell back to 60 s), and the summary shows the hard cap per call,
+  GPU $/s × timeout. First gated run (8 images, L40S, scaledown 2 s): estimate $0.0861 → $0.0541; billed $0.0287
+  (provisional). The remaining gap is mostly the assumed model download, which a model cached on a Modal Volume skips.
+- `modal-run --input <path>` (repeatable): each file's sha256 is part of the approval; a change after `--dry-run`
+  voids it. The summary shows name and size only. A script argument that is an existing local file not passed with
+  `--input` gets a warning.
+- Docs: run `/reload-plugins` after a plugin update; new slash commands appear only then.
 
 **0.3.0** (2026-12-23) — Modal runs through moni-pod
 ([issue 21](https://github.com/reddol18/moni_pod/issues/21) part A, [issue 20](https://github.com/reddol18/moni_pod/issues/20)):

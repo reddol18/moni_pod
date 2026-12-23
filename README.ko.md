@@ -80,7 +80,8 @@ RUNPOD_API_KEY=your-key
 Claude 프로젝트 폴더.
 
 업데이트: 터미널에서 `claude plugin update moni-pod@moni-pod`. 이미 켜져 있는 세션은
-시작할 때 읽은 명령 정의를 계속 쓰므로, 업데이트 후 `/reload-plugins`를 실행하거나 새 세션을 시작하세요.
+시작할 때 읽은 명령 정의를 계속 쓰므로, 업데이트 후 `/reload-plugins`를 실행하세요(재시작은 필요 없음).
+업데이트로 새로 생긴 슬래시 명령(예: 0.3.0의 `/moni-pod:modal-run`)은 그 전까지 보이지 않습니다.
 
 **RunPod 계정에서는 Auto-Pay를 꺼 두세요.** 선불 크레딧에 Auto-Pay를 끄면 최대 손실은 잔액까지입니다.
 잔액이 $0이 되면 RunPod가 Pod를 정지합니다(네트워크 볼륨이 없는 Pod는 삭제됨). RunPod의 지출 한도
@@ -133,6 +134,14 @@ GPU(스크립트의 `gpu="..."` 또는 `--gpu`), 예상 시간과 비용(`--work
 `scaledown_window`가 60초를 넘으면 요약에 경고가 붙습니다. 카드로 청구되지 않게 Modal 워크스페이스 사용 한도를
 $30로 낮춰 두세요.
 
+추정치는 스크립트에 적힌 `scaledown_window`를 쓰고, `timeout`은 함수 호출 한 번의 상한(GPU $/초 × timeout × GPU 수)으로
+보여 줍니다. 둘 다 스크립트를 import하지 않고 글자로만 읽습니다: 숫자, 같은 파일의 상수, 같은 폴더 모듈의 상수
+(`klein_bench.py`의 `kb.SCALEDOWN_SEC`). 읽지 못하면 요약에 그렇게 적고 Modal 기본값(scaledown 60초)을 씁니다.
+`moni-pod estimate --backend modal|all --script <app.py>`도 Modal 행에 같은 값을 씁니다. 스크립트가 로컬 파일(작업
+목록, 프롬프트 등)을 읽는다면 `--input <경로>`(여러 번 가능)로 넘기세요. 파일의 sha256이 승인에 들어가므로 요약 뒤에
+파일을 고치면 승인이 무효가 됩니다. 요약에는 이름과 크기만 나오고 내용은 나오지 않으며, `--input`으로 넘기지 않은
+로컬 파일처럼 보이는 스크립트 인자가 있으면 경고합니다.
+
 ## 한계
 
 알려진 빈틈입니다. 모두 개발 중에 확인했고 [`docs/adr/`](docs/adr)와 [`docs/reports/`](docs/reports)에 기록돼 있습니다.
@@ -161,6 +170,19 @@ $30로 낮춰 두세요.
 - 0.1.1 이전에 만든 Pod는 예전 타이머 방식(명령줄에 스크립트)을 그대로 쓰므로 `pkill -f curl`에 타이머가 죽을 수 있습니다.
 
 ## 변경 내역
+
+**0.3.1** (2026-12-23) — 스크립트 자체 설정으로 Modal 추정, 입력 파일을 승인에 포함
+([이슈 22](https://github.com/reddol18/moni_pod/issues/22)):
+
+- `modal-run`과 `estimate --backend modal|all --script <app.py>`가 스크립트 글자에서 `scaledown_window=`와
+  `timeout=`을 읽습니다(숫자, 같은 파일 상수, 같은 폴더 모듈 상수; import하지 않음). 추정치는 60초 기본값 대신 그
+  scaledown을 쓰고(못 읽으면 60초로 대신했다고 표시), 요약에 호출 한 번의 상한(GPU $/초 × timeout)을 보여 줍니다.
+  첫 실제 실행(이미지 8장, L40S, scaledown 2초): 추정 $0.0861 → $0.0541, 청구 $0.0287(잠정). 남은 차이는 주로
+  가정한 모델 다운로드 시간이며, Modal Volume에 모델이 이미 있으면 그 시간이 들지 않습니다.
+- `modal-run --input <경로>`(여러 번 가능): 각 파일의 sha256이 승인에 들어가고, `--dry-run` 뒤에 바뀌면 승인이
+  무효가 됩니다. 요약에는 이름과 크기만 나옵니다. `--input`으로 넘기지 않은 기존 로컬 파일을 가리키는 스크립트
+  인자는 경고합니다.
+- 문서: 플러그인 업데이트 후 `/reload-plugins`를 실행해야 새 슬래시 명령이 보입니다.
 
 **0.3.0** (2026-12-23) — moni-pod를 거치는 Modal 실행
 ([이슈 21](https://github.com/reddol18/moni_pod/issues/21) A, [이슈 20](https://github.com/reddol18/moni_pod/issues/20)):

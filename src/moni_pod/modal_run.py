@@ -5,7 +5,8 @@ Same approval model as RunPod `gpu-start` (ADR-0002), adapted to serverless:
   imported), prices the run from `estimate` (measured Modal timings first, M/A tags) or `--minutes`, and checks the
   session budget shared with RunPod pods.
 - `bind_approval()` (the `--dry-run` approval summary) ties the user's single-use token from `/moni-pod:modal-run` to
-  this exact run: script path, script content, args, GPU and the estimate inputs.
+  this exact run: script path, script content, args, GPU, the estimate inputs and the sha256 of each `--input` file
+  (issue 22). The estimate's scaledown tail and the timeout cap come from the script's own settings (modal_script).
 - `execute()` spends money: it consumes that token, writes a ledger entry, runs the user's own `modal run` as a
   subprocess with its output streamed, takes the app id from the "View run at" line (the workspace name in that URL is
   masked in the echoed output and never stored) and records the end and exit status.
@@ -32,6 +33,7 @@ from typing import Callable
 
 from . import assumptions as A
 from . import guard
+from . import modal_script
 from .ledger import (MODAL_DONE, MODAL_FAILED, MODAL_INTERRUPTED, MODAL_RUNNING, Ledger, ModalRun, parse_iso,
                      to_iso, utcnow)
 from .settings import Settings
@@ -47,8 +49,6 @@ APP_URL = re.compile(r"https?://modal\.com/apps/[^/\s]+/[^/\s]+/(ap-[A-Za-z0-9]+
 WORKSPACE_URL = re.compile(r"(https?://modal\.com/(?:apps|storage|secrets|settings|usage|environments|logs|"
                            r"sandboxes|deployments)/)[^/\s]+")
 GPU_SCAN = re.compile(r"""\bgpu\s*=\s*["']([^"']+)["']""")
-TIMEOUT_SCAN = re.compile(r"\btimeout\s*=")
-SCALEDOWN_SCAN = re.compile(r"\b(?:scaledown_window|container_idle_timeout)\s*=\s*(\d+(?:\.\d+)?)")
 WARM_SCAN = re.compile(r"\b(?:min_containers|keep_warm)\s*=\s*([1-9]\d*)")
 SECRET_NAME = re.compile(r"token|secret|passw|api[_-]?key|apikey|credential|auth", re.I)
 
@@ -86,10 +86,8 @@ def find_gpu(name: str) -> tuple[A.ModalGpu, int] | None:
 
 
 def scan_script(text: str) -> dict:
-    """Text scan only (the script is never imported or run by moni-pod)."""
-    sd = [float(x) for x in SCALEDOWN_SCAN.findall(text)]
-    return {"gpus": list(dict.fromkeys(GPU_SCAN.findall(text))), "has_timeout": bool(TIMEOUT_SCAN.search(text)),
-            "scaledown_max": max(sd) if sd else None, "min_containers": bool(WARM_SCAN.search(text))}
+    """Text scan only (the script is never imported or run by moni-pod). scaledown_window/timeout: modal_script."""
+    return {"gpus": list(dict.fromkeys(GPU_SCAN.findall(text))), "min_containers": bool(WARM_SCAN.search(text))}
 
 
 def redact_args(args: list[str]) -> list[str]:
@@ -125,6 +123,54 @@ def _script_file(script: str) -> str:
     return script.split("::", 1)[0]
 
 
+def _size(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / 1024 / 1024:.1f} MB"
+
+
+def hash_inputs(paths: list[str]) -> tuple[list[dict], list[list[str]], list[str]]:
+    """--input files (issue 22): ([{path, size_bytes}] for the summary, sorted [abs path, sha256] for the fingerprint,
+    problems). The bytes go into sha256 only; nothing of the content is kept, shown or logged."""
+    shown: list[dict] = []
+    fp: list[list[str]] = []
+    problems: list[str] = []
+    for raw in paths:
+        p = Path(raw)
+        try:
+            if not p.is_file():
+                problems.append(f"--input {raw}: not a file")
+                continue
+            h = hashlib.sha256()
+            with p.open("rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            shown.append({"path": raw, "size_bytes": p.stat().st_size})
+            fp.append([os.path.normcase(os.path.abspath(raw)), h.hexdigest()])
+        except OSError as e:
+            problems.append(f"--input {raw}: cannot read ({e.strerror or type(e).__name__})")
+    return shown, sorted(fp), problems
+
+
+def unlisted_local_files(args: list[str], inputs: list[str], script_file: str) -> list[str]:
+    """Script args (or the value of `key=value`) that name an existing local file not passed with --input. Secret-
+    looking values are redacted first, so they are never echoed."""
+    known = {os.path.normcase(os.path.abspath(x)) for x in [*inputs, script_file]}
+    out: list[str] = []
+    for a in redact_args(args):
+        for c in ([a] + ([a.split("=", 1)[1]] if "=" in a else [])):
+            if not c or c.startswith("<redacted>"):
+                continue
+            try:
+                if os.path.isfile(c) and os.path.normcase(os.path.abspath(c)) not in known and c not in out:
+                    out.append(c)
+            except (OSError, ValueError):
+                pass
+    return out
+
+
 # ---- plan ----------------------------------------------------------------------------------------
 @dataclass
 class ModalPlan:
@@ -151,6 +197,15 @@ class ModalPlan:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     fingerprint: str = ""
+    # issue 22: the script's own scaledown_window/timeout (text scan) and --input files (name and size only)
+    scaledown_sec: float = 60.0
+    scaledown_source: str = "default"  # script | default | fallback
+    scaledown_note: str = ""
+    timeout_sec: float | None = None
+    timeout_source: str = "default"
+    timeout_note: str = ""
+    cap_usd: float | None = None  # GPU $/s x timeout (x GPU count): the most one function call can bill on the GPU
+    inputs: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -171,7 +226,9 @@ class ModalPlan:
 
 
 def fingerprint(script_file: str, script: str, args: list[str], gpu: str | None, gpu_count: int,
-                workload: str | None, count: int, minutes: float | None, budget: float | None) -> str:
+                workload: str | None, count: int, minutes: float | None, budget: float | None,
+                inputs: list[list[str]] | None = None) -> str:
+    """inputs: sorted [abs path, sha256] of the --input files (issue 22)."""
     try:
         content = hashlib.sha256(Path(script_file).read_bytes()).hexdigest()
     except OSError:
@@ -179,7 +236,7 @@ def fingerprint(script_file: str, script: str, args: list[str], gpu: str | None,
     path = os.path.normcase(os.path.abspath(script_file))
     blob = json.dumps([path, script.split("::", 1)[1] if "::" in script else "", content, list(args), gpu, gpu_count,
                        workload, int(count), None if minutes is None else float(minutes),
-                       None if budget is None else float(budget)])
+                       None if budget is None else float(budget), [list(x) for x in (inputs or [])]])
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
@@ -199,8 +256,10 @@ def _estimate_row(workload_id: str, count: int, g: A.ModalGpu, items) -> tuple[o
 def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, workload: str | None = None,
          count: int = 1, minutes: float | None = None, budget: float | None = None, session_id: str | None,
          settings: Settings, ledger: Ledger | None = None, now: datetime | None = None, items=None,
-         cli: Callable[[], str | None] | None = None, configured: Callable[[], bool] | None = None) -> ModalPlan:
-    """Read-only approval summary for one Modal run."""
+         cli: Callable[[], str | None] | None = None, configured: Callable[[], bool] | None = None,
+         inputs: list[str] | None = None) -> ModalPlan:
+    """Read-only approval summary for one Modal run. inputs: local files the script reads (--input); their sha256
+    goes into the fingerprint, the summary shows name and size only."""
     from . import timings as timings_mod
     from .start import session_committed
     cli = cli or modal_cli
@@ -228,6 +287,10 @@ def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, 
     except OSError as e:
         problems.append(f"cannot read the script {sfile}: {e.strerror or e}")
     scan = scan_script(text)
+    conf = modal_script.read_settings(sfile, text)  # text scan; the script is never imported
+    sd, to = conf.scaledown, conf.timeout
+    shown_inputs, input_fp, input_problems = hash_inputs(list(inputs or []))
+    problems += input_problems
 
     g, n, source = None, 1, "-"
     if gpu:
@@ -261,8 +324,9 @@ def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, 
         problems.append("--count must be >= 1")
     if minutes is not None and minutes <= 0:
         problems.append("--minutes must be positive")
+    tail = sd.value
+    tail_tag = "script" if sd.from_script else "A, Modal default"
     if g and count >= 1:
-        tail = A.MODAL_SCALEDOWN_SEC.value
         cands = []
         if workload:
             row, err = _estimate_row(workload, count, g, items if items is not None else timings_mod.Timings().load())
@@ -279,9 +343,10 @@ def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, 
                               f"{workload} x{count}: cold start + {count} x "
                               f"{row.sec_per_result.value:.1f} s "
                               f"({'M' if row.sec_per_result.tag == 'measured' else 'A'}) + scaledown "
-                              f"{tail:g} s (A)" + (" - startup unknown, a lower bound" if lb else ""), lb))
+                              f"{tail:g} s ({tail_tag})" + (" - startup unknown, a lower bound" if lb else ""), lb))
         if minutes is not None and minutes > 0:
-            cands.append((minutes * 60 + tail, "A", f"--minutes {minutes:g} + scaledown {tail:g} s (A)", False))
+            cands.append((minutes * 60 + tail, "A", f"--minutes {minutes:g} + scaledown {tail:g} s ({tail_tag})",
+                          False))
         if not workload and minutes is None:
             problems.append("give --workload <id> --count N (priced from timings) or --minutes <expected minutes>, so "
                             "the expected cost can be shown before the run")
@@ -299,14 +364,25 @@ def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, 
         problems.append(f"estimated ${est_usd:.2f} + already committed this session ${committed:.2f} exceeds the "
                         f"session budget ${bud:.2f} (RunPod and Modal share it; --budget overrides)")
 
-    if text and not scan["has_timeout"]:
+    cap = rate * to.value / 3600 if (g and to.value is not None) else None
+    if text and to.source == "default":
         warnings.append("no timeout= in the script: Modal's default function timeout (300 s per call) applies; "
                         "moni-pod cannot enforce a time limit on the script.")
-    if scan["scaledown_max"] is not None and scan["scaledown_max"] > SCALEDOWN_WARN_SEC:
-        sd = scan["scaledown_max"]
-        warnings.append(f"scaledown_window={sd:g} s: an idle container keeps billing that long after the last call "
-                        f"(~${rate * sd / 3600:.3f} each time at this GPU's rate); the estimate assumes "
-                        f"{A.MODAL_SCALEDOWN_SEC.value:g} s.")
+    elif text and to.source == "fallback":
+        warnings.append(f"{to.describe()}: the hard cap per call is not known.")
+    if text and sd.source == "fallback":
+        warnings.append(f"{sd.describe()} - the estimate uses that.")
+    if est_sec is not None and to.value is not None and est_sec - tail > to.value + 1e-9:
+        warnings.append(f"the expected run time ({(est_sec - tail) / 60:.1f} min) is longer than timeout={to.value:g} s: "
+                        "Modal stops a call at its timeout, so this run may fail before it finishes.")
+    if sd.value > SCALEDOWN_WARN_SEC:
+        warnings.append(f"scaledown_window={sd.value:g} s: an idle container keeps billing that long after the last "
+                        f"call (~${rate * sd.value / 3600:.3f} each time at this GPU's rate); the estimate counts it "
+                        "once.")
+    unlisted = unlisted_local_files(args, list(inputs or []), sfile)
+    if unlisted:
+        warnings.append("script argument(s) " + ", ".join(unlisted) + " look like local files not passed with "
+                        "--input: a change to them after this summary is not caught by the approval.")
     if scan["min_containers"]:
         warnings.append("min_containers/keep_warm > 0 in the script: a deployed app keeps containers warm and bills "
                         "while idle (only `modal run` is gated here).")
@@ -315,14 +391,17 @@ def plan(script: str, args: list[str] | None = None, *, gpu: str | None = None, 
     warnings.append("GPU only: Modal also bills CPU and memory per second (not in this estimate); the billed figure "
                     "comes from `moni-pod reconcile` after the run.")
 
-    fp = fingerprint(sfile, script, args, g.name if g else None, n, workload, count, minutes, budget)
+    fp = fingerprint(sfile, script, args, g.name if g else None, n, workload, count, minutes, budget, input_fp)
     return ModalPlan(script=script, script_file=sfile, args=args, gpu=g.name if g else None, gpu_count=n,
                      gpu_source=source, rate_per_hr=round(rate, 6), workload=workload, count=count, minutes=minutes,
                      est_sec=None if est_sec is None else round(est_sec, 1),
                      est_usd=None if est_usd is None else round(est_usd, 4), est_tag=tag, est_detail=detail,
-                     est_lower_bound=lower, timeout_found=scan["has_timeout"], budget_usd=bud,
+                     est_lower_bound=lower, timeout_found=to.source != "default", budget_usd=bud,
                      session_committed_usd=round(committed, 4), modal_cli=exe, configured=is_conf,
-                     problems=problems, warnings=warnings, fingerprint=fp)
+                     problems=problems, warnings=warnings, fingerprint=fp,
+                     scaledown_sec=tail, scaledown_source=sd.source, scaledown_note=sd.describe(),
+                     timeout_sec=to.value, timeout_source=to.source, timeout_note=to.describe(),
+                     cap_usd=None if cap is None else round(cap, 4), inputs=shown_inputs)
 
 
 def render(p: ModalPlan) -> str:
@@ -338,7 +417,18 @@ def render(p: ModalPlan) -> str:
         lines.append(f"Expected:   {lb}{p.est_sec / 60:.1f} min, {lb}${p.est_usd:.3f} ({p.est_tag}) - {p.est_detail}")
     else:
         lines.append("Expected:   unknown")
-    lines.append(f"Budget:     ${p.budget_usd:.2f} per session, RunPod and Modal together (already committed: "
+    lines.append(f"Scaledown:  {p.scaledown_sec:g} s in the estimate - {p.scaledown_note}")
+    if p.cap_usd is not None:
+        gpu_n = f" x {p.gpu_count} GPUs" if p.gpu_count > 1 else ""
+        lines.append(f"Hard cap:   ${p.cap_usd:.3f} per function call = GPU ${p.rate_per_hr / 3600:.6f}/s{gpu_n} x "
+                     f"timeout {p.timeout_sec:g} s ({p.timeout_note}); a script that makes several calls (.map, a "
+                     "loop) can bill that per call, plus the scaledown tail.")
+    elif p.gpu:
+        lines.append(f"Hard cap:   unknown - {p.timeout_note}")
+    if p.inputs:
+        lines.append("Inputs:     " + ", ".join(f"{x['path']} ({_size(x['size_bytes'])})" for x in p.inputs)
+                     + " - sha256 in the approval: a change after this summary voids it")
+    lines.append(f"Budget:    ${p.budget_usd:.2f} per session, RunPod and Modal together (already committed: "
                  f"${p.session_committed_usd:.2f}, left ${p.budget_left_usd:.2f})")
     lines.append("Stops:      by itself when the script ends (no pod, nothing billed while idle after the scaledown "
                  "window); Ctrl+C stops the app.")

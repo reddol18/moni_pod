@@ -225,10 +225,13 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
           items: list[timings_mod.Timing], max_wait: float | None = None, budget: float | None = None,
           cloud: str | None = None, mode: str = "batch", sessions_per_month: float | None = None,
           dc_stock: dict[str, str] | None = None, datacenter: str | None = None,
-          backend: str = "runpod", session_budget: float | None = None) -> Estimate:
+          backend: str = "runpod", session_budget: float | None = None,
+          modal_scaledown: Figure | None = None, modal_timeout_sec: float | None = None) -> Estimate:
     """backend: runpod (live offers), modal (static Modal table only; offers ignored) or all (both).
     session_budget: moni-pod's per-session budget; rows over it (RunPod and Modal alike) are excluded when --budget
-    is not given (ADR-0012 decision 4, user decision 2026-12-09: one session budget for both backends)."""
+    is not given (ADR-0012 decision 4, user decision 2026-12-09: one session budget for both backends).
+    modal_scaledown: the scaledown_window of the Modal script this estimate is for (`--script`, issue 22); default
+    Modal's 60 s (A). modal_timeout_sec: its timeout, shown as the hard cap per call."""
     if count < 1:
         raise EstimateError("count must be >= 1")
     if backend not in ("runpod", "modal", "all"):
@@ -236,6 +239,7 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     if backend == "modal":
         offers = []
     notes: list[str] = []
+    sd_fig = modal_scaledown or A.MODAL_SCALEDOWN_SEC
     clouds = [cloud] if cloud else ["SECURE", "COMMUNITY"]
     if dc_stock is not None:
         clouds = ["SECURE"]
@@ -322,10 +326,12 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
 
     if backend in ("modal", "all"):
         rows += _modal_rows(workload, md_items, count=count, dl=dl_m, st=st_m, max_wait=max_wait, budget=budget,
-                            session_budget=session_budget, rp_items=items)
+                            session_budget=session_budget, rp_items=items, tail=sd_fig.value)
         notes.append(f"MODAL rows: static prices ({A.MODAL_PRICING_URL}, checked {A.MODAL_CHECKED}, A), GPU only "
                      "(Modal also bills CPU and memory per second), billed per second for cold start + N results + "
-                     f"scaledown_window {A.MODAL_SCALEDOWN_SEC.value:g} s (A); copying results off is not counted "
+                     + (f"scaledown_window {sd_fig.value:g} s (A)" if modal_scaledown is None else
+                        f"scaledown_window {sd_fig.value:g} s ({modal_scaledown.source})")
+                     + "; copying results off is not counted "
                      "(returned outside the GPU-billed container); a model cache on a Modal Volume is free up to "
                      f"{A.MODAL_VOLUME_FREE_GIB // 1024} TiB/month (then ${A.MODAL_VOLUME_USD_PER_GIB_MONTH.value:g}"
                      "/GiB-month); no stock data; "
@@ -335,6 +341,13 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
     rows.sort(key=lambda r: (not (r.fits and r.precision_ok), r.total_usd is None, r.total_usd or 0.0, r.rate_per_hr))
     eligible = [r for r in rows if r.eligible]
     rec = min(eligible, key=lambda r: (r.total_usd, r.rate_per_hr)) if eligible else None
+    if modal_timeout_sec is not None and backend in ("modal", "all"):
+        m_rows = [r for r in rows if r.backend == "modal" and r.fits]
+        ex = rec if rec is not None and rec.backend == "modal" else (m_rows[0] if m_rows else None)
+        notes.append(f"the script's timeout={modal_timeout_sec:g} s is the hard cap per Modal function call: GPU $/s x "
+                     f"{modal_timeout_sec:g} s"
+                     + (f" (on {ex.gpu}: ${ex.rate_per_hr * modal_timeout_sec / 3600:.3f})" if ex else "")
+                     + "; a script that makes several calls can bill that per call.")
 
     # Same basis as the recommendation: total cost for N, cold start included (= total / N per result).
     # GPUs that cannot run the workload's precision (issue 19) are left out like VRAM shortfalls.
@@ -393,8 +406,8 @@ def build(workload: A.Workload, offers: list[catalog.GpuOffer], stock_checked: b
         inter = {"gpu": pick.gpu, "cloud": pick.cloud, "backend": pick.backend,
                  **interactive_tradeoff(pick.rate_per_hr, _sum(p_dl, p_st), p_dl.value)}
         if pick.backend == "modal":
-            inter["scaledown_sec"] = A.MODAL_SCALEDOWN_SEC.value
-            inter["scaledown_usd"] = round(pick.rate_per_hr * A.MODAL_SCALEDOWN_SEC.value / 3600, 4)
+            inter["scaledown_sec"] = sd_fig.value
+            inter["scaledown_usd"] = round(pick.rate_per_hr * sd_fig.value / 3600, 4)
     storage = None
     rp_known = [r for r in known if r.backend == "runpod"]
     rp_pick = rec if rec is not None and rec.backend == "runpod" else (
@@ -436,10 +449,11 @@ def modal_sec_per_result(workload: A.Workload, g: A.ModalGpu, items: list[timing
 
 def _modal_rows(workload: A.Workload, items: list[timings_mod.Timing], *, count: int, dl: Figure,
                 st: Figure | None, max_wait: float | None, budget: float | None,
-                session_budget: float | None, rp_items: list[timings_mod.Timing] | None = None) -> list[Row]:
+                session_budget: float | None, rp_items: list[timings_mod.Timing] | None = None,
+                tail: float | None = None) -> list[Row]:
     """One row per Modal GPU (static table). Billed per second for the time used: cold start (download + startup;
     container boot ~1 s is left out) + N results + one scaledown_window tail; no idle cost after that."""
-    tail = A.MODAL_SCALEDOWN_SEC.value
+    tail = A.MODAL_SCALEDOWN_SEC.value if tail is None else tail
     out: list[Row] = []
     for g in A.MODAL_GPUS:
         rate = g.usd_per_hr

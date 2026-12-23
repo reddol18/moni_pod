@@ -73,10 +73,12 @@ def approve(p, now=NOW):
 def test_plan_reads_gpu_from_script_and_prices_minutes(script):
     p = mkplan(script)
     assert p.ok and p.gpu == "L40S" and p.gpu_source == "script"
-    assert p.est_sec == 5 * 60 + 60  # minutes + scaledown tail
-    assert p.est_usd == pytest.approx(0.000553 * 360, abs=1e-4) and p.est_tag == "A"
+    assert p.est_sec == 5 * 60 + 2  # minutes + the script's own scaledown_window=2 (issue 22)
+    assert p.est_usd == pytest.approx(0.000553 * 302, abs=1e-4) and p.est_tag == "A"
+    assert "scaledown 2 s (script)" in p.est_detail
     text = modal_run.render(p)
     assert "Modal L40S (from the script)" in text and "OK to run" in text
+    assert "Hard cap:   $0.332 per function call" in text and "timeout 600 s" in text
     assert not any("timeout" in w for w in p.warnings)  # timeout= present
 
 
@@ -86,7 +88,7 @@ def test_plan_measured_workload_is_tagged_m(script):
              Timing("download", 10.0, "Modal L40S", gb=16.0)]
     p = mkplan(script, minutes=None, workload="image-flux2-klein-4b-1024", count=10, items=items)
     assert p.ok and "10 x 1.3 s (M)" in p.est_detail
-    assert p.est_sec == pytest.approx(10 + 20 + 13 + 60, abs=0.2)
+    assert p.est_sec == pytest.approx(10 + 20 + 13 + 2, abs=0.2)
 
 
 def test_plan_needs_gpu_and_estimate_input(tmp_path):

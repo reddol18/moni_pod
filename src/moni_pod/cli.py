@@ -284,6 +284,18 @@ def cmd_estimate(args: argparse.Namespace, client=None) -> int:
         return 2
     backend = getattr(args, "backend", "runpod")
     offers, checked, dc = [], True, None
+    sd_fig, timeout_sec = None, None
+    script = getattr(args, "script", None)
+    if script:  # issue 22: Modal rows use the script's own scaledown_window; text scan, never imported
+        from . import modal_script
+        sfile = script.split("::", 1)[0]
+        if not os.path.isfile(sfile):
+            print(f"ESTIMATE FAILED: --script {sfile}: not a file")
+            return 2
+        conf = modal_script.read_settings(sfile)
+        sd_fig, timeout_sec = conf.scaledown.figure(), conf.timeout.value
+        if backend == "runpod":
+            print("Note: --script only changes Modal rows (use --backend modal|all).")
     try:
         if backend != "modal":  # Modal only: static table, no RunPod key or network needed
             client = client or _client()
@@ -293,7 +305,8 @@ def cmd_estimate(args: argparse.Namespace, client=None) -> int:
                            max_wait=args.max_wait, budget=args.budget,
                            cloud=args.cloud.upper() if args.cloud else None, mode=args.mode,
                            sessions_per_month=args.sessions_per_month, dc_stock=dc, datacenter=args.datacenter,
-                           backend=backend, session_budget=settings.load().session_budget_usd)
+                           backend=backend, session_budget=settings.load().session_budget_usd,
+                           modal_scaledown=sd_fig, modal_timeout_sec=timeout_sec)
     except (estimate.EstimateError, RunPodError) as err:
         print(f"ESTIMATE FAILED: {err}")
         return 2
@@ -480,7 +493,8 @@ def cmd_modal_run(args: argparse.Namespace, runner=None) -> int:
     from . import modal_run
     session = current_session(args.session)
     p = modal_run.plan(args.script, args.script_args, gpu=args.gpu, workload=args.workload, count=args.count,
-                       minutes=args.minutes, budget=args.budget, session_id=session, settings=settings.load())
+                       minutes=args.minutes, budget=args.budget, session_id=session, settings=settings.load(),
+                       inputs=args.inputs)
     if args.dry_run:
         tok, err = None, None
         try:
@@ -494,7 +508,7 @@ def cmd_modal_run(args: argparse.Namespace, runner=None) -> int:
             if p.ok:
                 if tok:
                     print(f"Approval: {tok.id} from /moni-pod:modal-run is now tied to exactly this run (script, its "
-                          f"content, args, GPU), valid until {tok.expires} UTC. After the user confirms, run the same "
+                          f"content, args, GPU, --input files), valid until {tok.expires} UTC. After the user confirms, run the same "
                           "command without --dry-run.")
                 elif err:
                     print(f"NOT APPROVED: {err}")
@@ -571,7 +585,7 @@ def explain_spend(sub: str, argv: list[str], session_id: str) -> str:
         from . import modal_run
         a = parse_args(["modal-run", *argv])
         p = modal_run.plan(a.script, a.script_args, gpu=a.gpu, workload=a.workload, count=a.count, minutes=a.minutes,
-                           budget=a.budget, session_id=session_id, settings=settings.load())
+                           budget=a.budget, session_id=session_id, settings=settings.load(), inputs=a.inputs)
         tok = guard.find_valid("modal", session_id)
         match = ("matches the approved summary" if tok and tok.bound == p.fingerprint else
                  "does NOT match an approved summary - it will be refused")
@@ -702,6 +716,8 @@ def build_parser() -> argparse.ArgumentParser:
     es.add_argument("--datacenter", help="only stock in this data center (where a network volume would live)")
     es.add_argument("--backend", choices=["runpod", "modal", "all"], default="runpod",
                     help="modal: static Modal prices, per-second billing; all: RunPod and Modal in one table")
+    es.add_argument("--script", help="Modal app file: Modal rows use its scaledown_window and show its timeout as "
+                                     "the cap per call (text scan; the file is never imported)")
     es.add_argument("--json", action="store_true")
     es.set_defaults(func=cmd_estimate)
 
@@ -760,6 +776,9 @@ def build_parser() -> argparse.ArgumentParser:
     mr.add_argument("--count", type=int, default=1, help="results the run makes (with --workload)")
     mr.add_argument("--minutes", type=float, help="expected run time in minutes (instead of / on top of --workload)")
     mr.add_argument("--budget", type=float, help="session budget USD; default from settings")
+    mr.add_argument("--input", dest="inputs", action="append", default=[], metavar="PATH",
+                    help="local file the script reads (repeatable): its sha256 is in the approval, so a change after "
+                         "--dry-run voids it; the summary shows name and size only")
     mr.add_argument("--dry-run", action="store_true", help="approval summary only; ties a pending approval to it")
     mr.add_argument("--json", action="store_true", help="with --dry-run")
     mr.set_defaults(func=cmd_modal_run, script_args=[])
